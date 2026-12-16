@@ -15,3 +15,5 @@ local.properties
 __pycache__/
 .pytest_cache/
 .DS_Store
+# Devtool runtime state
+/.devtool/

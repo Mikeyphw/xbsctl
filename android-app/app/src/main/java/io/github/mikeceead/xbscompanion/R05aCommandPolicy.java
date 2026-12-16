@@ -2,7 +2,6 @@ package io.github.mikeceead.xbscompanion;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 
 /** Enforces an explicit bounded daemon wait on every recognized mutating controller request.
  * A successful enqueue is NOT an applied result.  No shell is executed here.
@@ -33,6 +32,18 @@ final class R05aCommandPolicy {
         return "";
     }
 
+    static String expectedEvent(String command) {
+        String action=expectedAction(command);
+        if (!"start".equals(action) && !"stop".equals(action)) return "";
+        List<String> tokens=words(command);
+        boolean direct="XBSctl".equals(tokens.remove(0));
+        tokens.removeIf(word -> "--json".equals(word) || "--quiet".equals(word) || "--no-interactive".equals(word));
+        int index=direct?1:2;
+        if (tokens.size()<=index || tokens.get(index).startsWith("--")) return "manual";
+        String event=tokens.get(index);
+        return event.matches("[A-Za-z0-9_.-]+") && !"template".equals(event) ? event : "";
+    }
+
     private static String action(String value) {
         switch(value){case "start":case "stop":case "reload":case "pause":case "resume":case "safe":return value;default:return "";}
     }
@@ -48,7 +59,7 @@ final class R05aCommandPolicy {
     }
 
     /** Strict bounded shell-word extraction: only recognized executable and fixed command path
-     * are inspected. Event arguments are ignored; the daemon validates them and owns the ID.
+     * are inspected. Only simple quoted arguments are decoded; the daemon validates them and owns the ID.
      * A quoted shell character cannot make a privileged operation look like a controller command.
      */
     private static List<String> words(String command) {
@@ -58,7 +69,11 @@ final class R05aCommandPolicy {
         if (trimmed.indexOf('\n')>=0 || trimmed.indexOf('\r')>=0 || trimmed.indexOf(';')>=0 || trimmed.indexOf('|')>=0 || trimmed.indexOf('&')>=0 || trimmed.indexOf('`')>=0 || trimmed.contains("$(")) return out;
         // Extract up to eight leading non-quoted, whitespace-separated command/control tokens.
         for (String word : trimmed.split("\\s+",12)) {
-            if (word.startsWith("'") || word.startsWith("\"")) {out.add("<argument>");continue;}
+            if (word.startsWith("'") || word.startsWith("\"")) {
+                char quote=word.charAt(0);
+                String inner=word.length()>1 && word.charAt(word.length()-1)==quote ? word.substring(1,word.length()-1):"";
+                out.add(inner.matches("[A-Za-z0-9_./=:-]{1,128}")?inner:"<argument>");continue;
+            }
             if (!word.matches("[A-Za-z0-9_./=:-]{1,128}")) return new ArrayList<>();
             out.add(word);
         }

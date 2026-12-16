@@ -71,6 +71,33 @@ public final class R05cTaskerBoundaryInstrumentedTest {
         assertFalse(TaskerRequestPolicy.verify(values, TaskerRequestPolicy.actionKeys(), SECRET).valid);
     }
 
+    @Test public void taskerKeystoreContinuityDetectsReplacementWithoutExport() throws Exception {
+        // Exercise real AndroidKeyStore keys, but never touch the production alias.
+        String alias = "xbs_r11c_test_" + java.util.UUID.randomUUID();
+        java.security.KeyStore store = java.security.KeyStore.getInstance("AndroidKeyStore");
+        store.load(null);
+        try {
+            javax.crypto.KeyGenerator generator = javax.crypto.KeyGenerator.getInstance("HmacSHA256", "AndroidKeyStore");
+            android.security.keystore.KeyGenParameterSpec spec = new android.security.keystore.KeyGenParameterSpec.Builder(alias,
+                android.security.keystore.KeyProperties.PURPOSE_SIGN | android.security.keystore.KeyProperties.PURPOSE_VERIFY)
+                .setDigests(android.security.keystore.KeyProperties.DIGEST_SHA256).setUserAuthenticationRequired(false).build();
+            generator.init(spec);
+            java.security.Key first = generator.generateKey();
+            assertNull(first.getEncoded());
+            String tag = TaskerAuthorization.continuityTag(first);
+            assertEquals(64, tag.length());
+            java.security.KeyStore reopened = java.security.KeyStore.getInstance("AndroidKeyStore");
+            reopened.load(null);
+            assertTrue(TaskerAuthorization.matchesContinuity(tag, reopened.getKey(alias, null)));
+            assertTrue(TaskerAuthorization.matchesContinuity("", reopened.getKey(alias, null)));
+            assertFalse(TaskerAuthorization.matchesContinuity(tag, null));
+            store.deleteEntry(alias);
+            generator.init(spec);
+            java.security.Key replacement = generator.generateKey();
+            assertFalse(TaskerAuthorization.matchesContinuity(tag, replacement));
+        } finally { store.deleteEntry(alias); }
+    }
+
     @Test public void exportedBoundaryIsLimitedToTaskerReceivers() throws Exception {
         PackageManager pm = app.getPackageManager();
         ActivityInfo action = pm.getReceiverInfo(new ComponentName(app, TaskerPluginReceiver.class), 0);

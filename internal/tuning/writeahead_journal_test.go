@@ -17,7 +17,7 @@ func TestWriteAheadBeforeCPUAndGatedOnJournalFailure(t *testing.T) {
 			if r.files[governor] != "schedutil" {
 				t.Fatal("root write happened before journal")
 			}
-			if next["file:"+governor] != "schedutil" {
+			if recordOld("file:"+governor, next["file:"+governor]) != "schedutil" {
 				t.Fatalf("missing preimage: %v", next)
 			}
 			if refuse {
@@ -68,7 +68,7 @@ func TestSnapshotReleaseFailureKeepsRecoveryEvidence(t *testing.T) {
 	if _, err := e.Restore(ev); err == nil {
 		t.Fatal("release failure concealed")
 	}
-	if e.Snapshot()["file:"+governor] != "schedutil" {
+	if recordOld("file:"+governor, e.Snapshot()["file:"+governor]) != "schedutil" {
 		t.Fatal("snapshot disappeared before persistence")
 	}
 	failRelease = false
@@ -91,7 +91,7 @@ func TestDozeOwnedTransitionHasRecoveryJournal(t *testing.T) {
 	if err != nil || !result.Applied {
 		t.Fatalf("apply=%+v err=%v", result, err)
 	}
-	if len(snapshots) != 1 || snapshots[0]["doze:owned"] != "unforce" {
+	if len(snapshots) != 1 || !strings.HasPrefix(snapshots[0]["doze:owned"], "unforce:") {
 		t.Fatalf("doze not journaled: %v", snapshots)
 	}
 	_, err = e.Restore(ev)

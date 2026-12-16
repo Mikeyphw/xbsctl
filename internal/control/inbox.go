@@ -13,7 +13,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
-	"unsafe"
+
+	"github.com/Mikeyphw/xbsctl/internal/fsutil"
 )
 
 // The queue is a private, same-filesystem spool. A failed durability or
@@ -140,7 +141,7 @@ func syncSpoolDir(path string) error {
 // no-follow is essential: the daemon runs with privileges while the client
 // may submit requests. Check again after open to reject non-regular files.
 func readSpoolFile(path string, limit int64) ([]byte, error) {
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -197,45 +198,7 @@ func writeNewFile(path string, data []byte) error {
 // Fail closed when this kernel/filesystem lacks RENAME_NOREPLACE. A normal
 // os.Rename fallback would silently weaken the no-overwrite invariant.
 func renameNoReplace(src, dst string) error {
-	if filepath.Dir(src) != filepath.Dir(dst) {
-		return errors.New("atomic queue publication requires one directory")
-	}
-	if runtime.GOOS != "linux" && runtime.GOOS != "android" {
-		return fmt.Errorf("atomic no-replace publication unsupported on %s", runtime.GOOS)
-	}
-	// Linux syscall numbers: asm-generic on arm64/riscv64; x86 ABI on amd64/386;
-	// ARM EABI on arm. Android uses these same Linux syscall tables.
-	var nr uintptr
-	switch runtime.GOARCH {
-	case "amd64":
-		nr = 316
-	case "arm64", "riscv64":
-		nr = 276
-	case "386":
-		nr = 353
-	case "arm":
-		nr = 382
-	default:
-		return fmt.Errorf("atomic no-replace publication unsupported on %s/%s", runtime.GOOS, runtime.GOARCH)
-	}
-	from, err := syscall.BytePtrFromString(src)
-	if err != nil {
-		return err
-	}
-	to, err := syscall.BytePtrFromString(dst)
-	if err != nil {
-		return err
-	}
-	const renameNoReplaceFlag uintptr = 1
-	atFDCWD := -100
-	_, _, errno := syscall.Syscall6(nr, uintptr(atFDCWD), uintptr(unsafe.Pointer(from)),
-		uintptr(atFDCWD), uintptr(unsafe.Pointer(to)), renameNoReplaceFlag, 0)
-	runtime.KeepAlive(from)
-	runtime.KeepAlive(to)
-	if errno != 0 {
-		return &os.LinkError{Op: "renameat2-noreplace", Old: src, New: dst, Err: errno}
-	}
-	return nil
+	return fsutil.RenameNoReplace(src, dst)
 }
 
 // The file is fully written and fsynced before it becomes visible at dst;
@@ -448,6 +411,19 @@ func NextRequest(ctl string) (Request, string, error) {
 			if err != nil {
 				return Request{}, p, err
 			}
+			if applying && claimed {
+				if recovered, err := reconcileCommitted(ctl, r.ID); err != nil {
+					return Request{}, p, err
+				} else if recovered {
+					if err := os.Remove(p); err != nil {
+						return Request{}, p, err
+					}
+					if err := syncSpoolDir(dir); err != nil {
+						return Request{}, p, err
+					}
+					continue
+				}
+			}
 			if applying || !claimed {
 				// Root effects MAY have happened: UNKNOWN is not FAILED, and the
 				// original .work evidence must survive daemon restarts.
@@ -535,11 +511,11 @@ func CompleteRequest(ctl string, r Request, err error) error {
 	if e != nil {
 		return e
 	}
-	tmp := filepath.Join(dir, "."+r.ID+".tmp")
-	dst := filepath.Join(dir, r.ID+".json")
-	if e := writeNewFile(tmp, append(b, '\n')); e != nil {
+	tmp, e := writeReceiptTemp(dir, r.ID, append(b, '\n'))
+	if e != nil {
 		return e
 	}
+	dst := filepath.Join(dir, r.ID+".json")
 	if e := publishNewFile(tmp, dst); e != nil {
 		_ = os.Remove(tmp)
 		// A concurrent writer or uncertain fsync must not replace its receipt.

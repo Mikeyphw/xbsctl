@@ -22,7 +22,8 @@ public abstract class XbsQuickTileService extends TileService {
 
     @Override public void onTileAdded(){super.onTileAdded();XbsTileLifecycleStore.record(this,kind,"added");refresh();}
     @Override public void onTileRemoved(){XbsTileLifecycleStore.record(this,kind,"removed");super.onTileRemoved();}
-    @Override public void onStartListening(){super.onStartListening();XbsTileLifecycleStore.record(this,kind,"listening");refresh();}
+    @Override public void onStartListening(){super.onStartListening();XbsTileLifecycleStore.record(this,kind,"listening");refresh();
+        dispatch(()->XbsStateProcessor.requestRefresh(getApplicationContext()));}
     @Override public void onStopListening(){XbsTileLifecycleStore.record(this,kind,"stopped");super.onStopListening();}
     @Override public void onClick(){
         super.onClick();
@@ -40,7 +41,14 @@ public abstract class XbsQuickTileService extends TileService {
                     ((kind==XbsTileDecision.Kind.SAVER || kind==XbsTileDecision.Kind.PROFILES)
                      && state.phase==XbsTileDecision.Phase.ACTIVE)){
                     main.post(this::openConfiguration);
-                }else XbsTileController.requestToggle(getApplicationContext(),kind);
+                }else {
+                    // A tap refers to the state rendered before it. Refresh outside
+                    // the tile lock; refuse a changed action instead of inverting it.
+                    XbsStateProcessor.refresh(getApplicationContext(),true);
+                    XbsTileDecision updated=XbsTileController.observe(getApplicationContext(),kind);
+                    if(!destroyed && !isLocked() && state.action.equals(updated.action))
+                        XbsTileController.requestToggle(getApplicationContext(),kind,false,state.action);
+                }
             }catch(RuntimeException rejected){/* Corrupt state fails closed; never optimistic. */}
             refresh();
         });

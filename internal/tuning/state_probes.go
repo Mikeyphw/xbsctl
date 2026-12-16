@@ -31,11 +31,11 @@ func exactPackageListing(output, packageName string) (bool, error) {
 }
 
 func (e *Engine) initiallyEnabledGMS() (bool, error) {
-	disabled, err := e.R.Run("pm", "list", "packages", "-d", gmsPackage)
+	disabled, err := e.R.Run("pm", "list", "packages", "-d", "--user", "0", gmsPackage)
 	if err != nil {
 		return false, fmt.Errorf("query disabled GMS: %w", err)
 	}
-	enabled, err := e.R.Run("pm", "list", "packages", "-e", gmsPackage)
+	enabled, err := e.R.Run("pm", "list", "packages", "-e", "--user", "0", gmsPackage)
 	if err != nil {
 		return false, fmt.Errorf("query enabled GMS: %w", err)
 	}

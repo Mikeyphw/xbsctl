@@ -74,17 +74,9 @@ public final class EventMonitorService extends Service {
 
     private void loop() {
         while (running.get() && AppSettings.monitorEnabled(this)) {
-            XbsSnapshot current = XbsRootApi.readSnapshot(this);
-            if (forceRefresh || !current.equivalentState(XbsStateStore.current(this))) {
-                XbsStateProcessor.process(this, current, true);
-                forceRefresh = false;
-            } else {
-                // The state can be equivalent while the latest transition ID changed.
-                XbsSnapshot stored = XbsStateStore.current(this);
-                String currentId = current.lastChange == null ? "" : current.lastChange.id;
-                String storedId = stored.lastChange == null ? "" : stored.lastChange.id;
-                if (!currentId.equals(storedId)) XbsStateProcessor.process(this, current, true);
-            }
+            // Stable observations refresh the persisted liveness evidence too.
+            XbsStateProcessor.refresh(this, true);
+            forceRefresh = false;
             try { Thread.sleep(AppSettings.pollSeconds(this) * 1000L); }
             catch (InterruptedException ignored) { Thread.currentThread().interrupt(); break; }
         }

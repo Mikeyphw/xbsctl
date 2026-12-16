@@ -13,22 +13,46 @@ import (
 )
 
 type r01cRootRecorder struct {
-	calls       []string
-	failRestore bool
+	calls        []string
+	failRestore  bool
+	wifiDisabled bool
 }
 
 func (r *r01cRootRecorder) Run(n string, args ...string) (string, error) {
 	cmd := strings.TrimSpace(n + " " + strings.Join(args, " "))
 	r.calls = append(r.calls, cmd)
+	if cmd == "settings get global airplane_mode_on" {
+		return "0", nil
+	}
+	if cmd == "settings get global wifi_on" {
+		if r.wifiDisabled {
+			return "0", nil
+		}
+		return "1", nil
+	}
 	if cmd == "cmd wifi status" {
+		if r.wifiDisabled {
+			return "Wi-Fi is disabled", nil
+		}
 		return "Wi-Fi is enabled", nil
 	}
 	if cmd == "svc wifi enable" && r.failRestore {
 		return "", errors.New("injected restore refusal")
 	}
+	if cmd == "svc wifi disable" {
+		r.wifiDisabled = true
+	}
+	if cmd == "svc wifi enable" {
+		r.wifiDisabled = false
+	}
 	return "", nil
 }
-func (*r01cRootRecorder) Read(string) (string, error)   { return "", errors.New("not needed") }
+func (*r01cRootRecorder) Read(path string) (string, error) {
+	if path == "/proc/sys/kernel/random/boot_id" {
+		return safeBoot, nil
+	}
+	return "", errors.New("not needed")
+}
 func (*r01cRootRecorder) Write(string, string) error    { return errors.New("not needed") }
 func (*r01cRootRecorder) Glob(string) ([]string, error) { return nil, errors.New("not needed") }
 func (r *r01cRootRecorder) count(cmd string) int {
@@ -87,7 +111,7 @@ func TestR01CStoppingPassiveProfileKeepsMutatingOwner(t *testing.T) {
 	if err := r01cCommand(t, ctl, engine, cfg, s, "stop", "manual"); err != nil {
 		t.Fatal(err)
 	}
-	if r.count("svc wifi enable") != 0 || !s.Active["boot"] || engine.Snapshot()["wifi-enabled"] != "true" {
+	if r.count("svc wifi enable") != 0 || !s.Active["boot"] || !strings.HasPrefix(engine.Snapshot()["wifi-enabled"], "v1:true:false:") {
 		t.Fatalf("passive stop destroyed active owner: active=%v calls=%v snapshot=%v", s.Active, r.calls, engine.Snapshot())
 	}
 	if err := r01cCommand(t, ctl, engine, cfg, s, "stop", "charging"); err != nil {
@@ -121,7 +145,7 @@ func TestR01CBulkRestorationDoesNotUndoPassiveProfile(t *testing.T) {
 	if err := r01cCommand(t, ctl, engine, cfg, s, "resume", ""); err != nil {
 		t.Fatal(err)
 	}
-	if r.count("svc wifi disable") != 2 || engine.Snapshot()["wifi-enabled"] != "true" {
+	if r.count("svc wifi disable") != 2 || !strings.HasPrefix(engine.Snapshot()["wifi-enabled"], "v1:true:false:") {
 		t.Fatalf("resume must reapply one mutator: calls=%v snapshot=%v", r.calls, engine.Snapshot())
 	}
 	if err := r01cCommand(t, ctl, engine, cfg, s, "safe", ""); err != nil {
@@ -142,7 +166,7 @@ func TestR01CBulkRestoreFailureEntersRecoveryRequired(t *testing.T) {
 	}
 	r.failRestore = true
 	err := r01cCommand(t, ctl, engine, cfg, s, "pause", "")
-	if err == nil || s.Mode != "recovery_required" || engine.Snapshot()["wifi-enabled"] != "true" {
+	if err == nil || s.Mode != "recovery_required" || !strings.HasPrefix(engine.Snapshot()["wifi-enabled"], "v1:true:false:") {
 		t.Fatalf("bulk restoration failure was not quarantined: err=%v mode=%q snap=%v", err, s.Mode, engine.Snapshot())
 	}
 	if _, statErr := os.Stat(runtimeStatePath()); statErr != nil {
@@ -181,7 +205,7 @@ func TestR01CReloadReappliesOwnerOnceWithPassiveActive(t *testing.T) {
 	if err := r01cCommand(t, ctl, engine, cfg, s, "reload", ""); err != nil {
 		t.Fatal(err)
 	}
-	if r.count("svc wifi enable") != 1 || r.count("svc wifi disable") != 2 || engine.Snapshot()["wifi-enabled"] != "true" {
+	if r.count("svc wifi enable") != 1 || r.count("svc wifi disable") != 2 || !strings.HasPrefix(engine.Snapshot()["wifi-enabled"], "v1:true:false:") {
 		t.Fatalf("reload did not restore/reapply owner exactly once: calls=%v snapshot=%v", r.calls, engine.Snapshot())
 	}
 }
@@ -226,7 +250,7 @@ func TestR01CReloadConflictRefusesBeforeRestoration(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "reload ownership") {
 		t.Fatalf("conflicting reload accepted: %v", err)
 	}
-	if len(r.calls) != n || !s.Active["boot"] || !s.Active["manual"] || engine.Snapshot()["wifi-enabled"] != "true" {
+	if len(r.calls) != n || !s.Active["boot"] || !s.Active["manual"] || !strings.HasPrefix(engine.Snapshot()["wifi-enabled"], "v1:true:false:") {
 		t.Fatalf("reload changed device before guard: calls=%v active=%v", r.calls, s.Active)
 	}
 }
@@ -254,7 +278,7 @@ func TestR01CFailedOwnerRestorationRequiresRecovery(t *testing.T) {
 	}
 	r.failRestore = true
 	err := r01cCommand(t, ctl, engine, cfg, s, "stop", "boot")
-	if err == nil || s.Mode != "recovery_required" || engine.Snapshot()["wifi-enabled"] != "true" {
+	if err == nil || s.Mode != "recovery_required" || !strings.HasPrefix(engine.Snapshot()["wifi-enabled"], "v1:true:false:") {
 		t.Fatalf("restoration failure not fail-closed: err=%v mode=%s original=%v", err, s.Mode, engine.Snapshot())
 	}
 	req, err := control.QueueRequest(ctl, "start", "manual")

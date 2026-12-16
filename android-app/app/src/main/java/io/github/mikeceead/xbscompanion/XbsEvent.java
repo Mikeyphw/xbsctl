@@ -38,7 +38,8 @@ final class XbsEvent {
         String name = change.optString("name", type);
         String state = change.optString("state", "changed");
         long timestamp = change.optLong("timestamp", System.currentTimeMillis() / 1000L);
-        String id = type + ":" + name + ":" + state + ":" + timestamp;
+        String nativeId=change.optString("event_id", "");
+        String id = nativeId.matches("daemon-[0-9]+-[0-9]+") ? nativeId : type + ":" + name + ":" + state + ":" + timestamp;
         String severity = "safe_mode".equals(type) && "active".equals(state) ? "warning" : "info";
         String message = pretty(name) + " " + prettyState(state);
         return new XbsEvent(id, type, name, state, timestamp, severity, message, replayed, change.toString());

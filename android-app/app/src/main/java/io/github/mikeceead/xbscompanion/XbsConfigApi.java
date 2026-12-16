@@ -240,6 +240,12 @@ final class XbsConfigApi {
         return "events."+eventName+"."+key+" must be one of "+java.util.Arrays.toString(allowed);
     }
 
+    static void invalidateExternalGeneration(Context context) {
+        XbsCache.invalidate(context, CONFIG_CACHE);
+        XbsCache.invalidatePrefix(context, "file_");
+        XbsRuleIndex.invalidate(context);ProcessRepository.invalidate(context);
+    }
+
     private static void invalidate(Context context, String... paths) {
         if (context == null) return;
         XbsCache.invalidate(context, CONFIG_CACHE);

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -153,11 +154,7 @@ func EnsureDirs() error {
 			return err
 		}
 	}
-	if _, err := os.Lstat(p.Essentials); errors.Is(err, os.ErrNotExist) {
-		if err := atomicWriteFile(p.Essentials, []byte(EssentialsAllowlist), 0o644); err != nil {
-			return err
-		}
-	} else if err != nil {
+	if _, err := createDefaultIfAbsent(p.Essentials, []byte(EssentialsAllowlist)); err != nil {
 		return err
 	}
 	return nil
@@ -190,7 +187,9 @@ func Load() (map[string]any, error) {
 	return cfg, err
 }
 
-func Save(cfg map[string]any) (map[string]any, error) {
+func Save(cfg map[string]any) (map[string]any, error) { return saveWithGeneration(cfg, nil) }
+
+func saveWithGeneration(cfg map[string]any, expected *string) (map[string]any, error) {
 	if errs := Validate(cfg); len(errs) > 0 {
 		return nil, fmt.Errorf(strings.Join(errs, "; "))
 	}
@@ -202,13 +201,30 @@ func Save(cfg map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	data = append(data, '\n')
-	if err := atomicWriteFile(ResolvePaths().Config, data, 0o644); err != nil {
+	var guard func() error
+	if expected != nil {
+		guard = func() error {
+			observed, err := SourceDigest()
+			if err != nil || observed != *expected {
+				return fmt.Errorf("configuration generation changed before replacement")
+			}
+			return nil
+		}
+	}
+	if err := atomicWriteFileGuarded(ResolvePaths().Config, data, 0o644, guard); err != nil {
 		return nil, err
 	}
-	return Load()
+	loaded, observed, err := LoadWithSourceDigest()
+	if err == nil && expected != nil && observed != fmt.Sprintf("%x", sha256.Sum256(data)) {
+		return nil, fmt.Errorf("configuration changed after replacement; review current generation")
+	}
+	return loaded, err
 }
 
 func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
+	return atomicWriteFileGuarded(path, data, mode, nil)
+}
+func atomicWriteFileGuarded(path string, data []byte, mode os.FileMode, guard func() error) error {
 	if err := safeMkdirAll(filepath.Dir(path)); err != nil {
 		return err
 	}
@@ -240,6 +256,11 @@ func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
 	}
 	if err := tmp.Close(); err != nil {
 		return err
+	}
+	if guard != nil {
+		if err := guard(); err != nil {
+			return err
+		}
 	}
 	if err := os.Rename(tmpName, path); err != nil {
 		return err

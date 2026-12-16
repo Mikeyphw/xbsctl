@@ -16,7 +16,7 @@ func TestR09FAdversarialCrashSchedule(t *testing.T) {
 	points := []struct{ name, trip string }{
 		{"governor", "write:" + governor + "=powersave"},
 		{"online", "write:" + online + "=0"},
-		{"gms", "run:pm disable com.google.android.gms"},
+		{"gms", "run:pm disable --user 0 com.google.android.gms"},
 		{"lowram", "run:resetprop -n ro.config.low_ram true"},
 		{"doze", "run:dumpsys deviceidle force-idle"},
 		{"wifi", "run:svc wifi disable"},
@@ -151,7 +151,7 @@ func TestR09FExternalStateOwnership(t *testing.T) {
 					t.Fatalf("external state changed %s to %s", before, got)
 				}
 				for _, cmd := range android.commands {
-					if strings.Contains(cmd, "svc wifi enable") || strings.Contains(cmd, "pm enable com.google.android.gms") || strings.Contains(cmd, "dumpsys deviceidle unforce") {
+					if strings.Contains(cmd, "svc wifi enable") || strings.Contains(cmd, "pm enable --user 0 com.google.android.gms") || strings.Contains(cmd, "dumpsys deviceidle unforce") {
 						t.Fatalf("unowned state force-restored %s", cmd)
 					}
 				}

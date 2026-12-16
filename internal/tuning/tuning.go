@@ -259,26 +259,22 @@ func (e *Engine) Apply(ev Event, dry bool) (Result, error) {
 		add("rollback", "applied", "all registered undo steps succeeded")
 		return r, applyErr
 	}
+	explicit := map[string]int{}
+	if ev.HandleProc {
+		var err error
+		explicit, err = readProc(ev.ProcFile)
+		if err != nil {
+			return fail(err)
+		}
+	}
 	// CPU governors.
 	if ev.HandleCores != "false" {
 		cores, err := e.cores(ev.HandleCores, false)
 		if err != nil {
 			return fail(err)
 		}
-		for _, c := range cores {
-			p := filepath.Join("/sys/devices/system/cpu", c, "cpufreq/scaling_governor")
-			old, er := e.R.Read(p)
-			if er != nil {
-				return fail(er)
-			}
-			if er = e.remember("file:"+p, old); er != nil {
-				return fail(er)
-			}
-			pp, oo := p, old
-			deferUndo("file:"+pp, func() error { return e.R.Write(pp, oo) })
-			if er = e.R.Write(p, "powersave"); er != nil {
-				return fail(er)
-			}
+		if err = e.applyCPU(cores, "cpufreq/scaling_governor", "powersave", deferUndo); err != nil {
+			return fail(err)
 		}
 		add("handle_cores", "applied", strings.Join(cores, " "))
 	} else {
@@ -289,23 +285,8 @@ func (e *Engine) Apply(ev Event, dry bool) (Result, error) {
 		if err != nil {
 			return fail(err)
 		}
-		for _, c := range cores {
-			if c == "cpu0" {
-				continue
-			}
-			p := filepath.Join("/sys/devices/system/cpu", c, "online")
-			old, er := e.R.Read(p)
-			if er != nil {
-				return fail(er)
-			}
-			if er = e.remember("file:"+p, old); er != nil {
-				return fail(er)
-			}
-			pp, oo := p, old
-			deferUndo("file:"+pp, func() error { return e.R.Write(pp, oo) })
-			if er = e.R.Write(p, "0"); er != nil {
-				return fail(er)
-			}
+		if err = e.applyCPU(cores, "online", "0", deferUndo); err != nil {
+			return fail(err)
 		}
 		add("disable_cores", "applied", strings.Join(cores, " "))
 	} else {
@@ -322,6 +303,7 @@ func (e *Engine) Apply(ev Event, dry bool) (Result, error) {
 	if ev.HandleApps == "suspend" && len(allow) == 0 {
 		return fail(errors.New("handle_apps=suspend requires a non-empty allowlist"))
 	}
+	niceRules := map[string]int{}
 	if ev.HandleApps != "false" {
 		pkgs, er := e.packages()
 		if er != nil {
@@ -341,6 +323,8 @@ func (e *Engine) Apply(ev Event, dry bool) (Result, error) {
 		for _, pkg := range targets {
 			if ev.HandleApps == "suspend" {
 				er = e.suspendPackage(pkg, deferUndo)
+			} else if ev.HandleApps == "nice" {
+				niceRules[pkg] = 19
 			} else {
 				er = e.appAction(ev.HandleApps, pkg)
 			}
@@ -358,19 +342,16 @@ func (e *Engine) Apply(ev Event, dry bool) (Result, error) {
 			if probeErr != nil {
 				return fail(fmt.Errorf("cannot determine prior GMS enabled state: %w", probeErr))
 			}
-			// A pre-disabled package must never be enabled by rollback or restore.
-			if wasEnabled {
-				if err = e.remember("gms-enabled", "true"); err != nil {
+			if wasEnabled || e.original["gms-enabled"] != "" {
+				if err = e.applySetting("gms-enabled", "2", deferUndo); err != nil {
 					return fail(err)
 				}
-				deferUndo("gms-enabled", func() error { _, x := e.R.Run("pm", "enable", "com.google.android.gms"); return x })
 			}
-			if _, err = e.R.Run("pm", "disable", "com.google.android.gms"); err != nil {
+			if _, err = e.R.Run("am", "force-stop", "--user", "0", gmsPackage); err != nil {
 				return fail(err)
 			}
-			if _, err = e.R.Run("am", "force-stop", "com.google.android.gms"); err != nil {
-				return fail(err)
-			}
+		} else if ev.HandleGMS == "nice" {
+			niceRules[gmsPackage] = 19
 		} else if err := e.appAction(ev.HandleGMS, "com.google.android.gms"); err != nil {
 			return fail(err)
 		}
@@ -379,39 +360,15 @@ func (e *Engine) Apply(ev Event, dry bool) (Result, error) {
 		add("handle_gms", "disabled", "")
 	}
 	if ev.HandleProc {
-		rules, er := readProc(ev.ProcFile)
-		if er != nil {
-			return fail(er)
-		}
-		for n, nice := range rules {
-			out, x := e.R.Run("pidof", n)
-			if x != nil {
-				continue
-			}
-			for _, pid := range strings.Fields(out) {
-				if x = e.renice(pid, nice); x != nil {
-					return fail(x)
-				}
-			}
-		}
-		add("handle_proc", "applied", fmt.Sprintf("%d rules", len(rules)))
+		add("handle_proc", "applied", fmt.Sprintf("%d rules", len(explicit)))
 	} else {
 		add("handle_proc", "disabled", "")
 	}
+	if err = e.applyPriorityRules(niceRules, explicit); err != nil {
+		return fail(err)
+	}
 	if ev.LowRAM {
-		old, probeErr := e.R.Run("getprop", "ro.config.low_ram")
-		if probeErr != nil {
-			return fail(fmt.Errorf("cannot determine prior low_ram property: %w", probeErr))
-		}
-		o := strings.TrimSpace(old)
-		if o != "true" && o != "false" {
-			return fail(fmt.Errorf("prior ro.config.low_ram is not a boolean: %q", o))
-		}
-		if err = e.remember("low_ram", o); err != nil {
-			return fail(err)
-		}
-		deferUndo("low_ram", func() error { _, x := e.R.Run("resetprop", "-n", "ro.config.low_ram", o); return x })
-		if _, err = e.R.Run("resetprop", "-n", "ro.config.low_ram", "true"); err != nil {
+		if err = e.applySetting("low_ram", "true", deferUndo); err != nil {
 			return fail(err)
 		}
 		add("low_ram", "applied", "ro.config.low_ram=true")
@@ -419,6 +376,14 @@ func (e *Engine) Apply(ev Event, dry bool) (Result, error) {
 		add("low_ram", "disabled", "")
 	}
 	if ev.Doze != "false" {
+		boot, bootErr := e.processBoot()
+		if bootErr != nil {
+			return fail(bootErr)
+		}
+		record := "unforce:" + boot
+		if prior, owned := e.original["doze:owned"]; owned && prior != record {
+			return fail(fmt.Errorf("unreconciled Doze ownership"))
+		}
 		alreadyForced, probeErr := e.initiallyForcedDoze()
 		if probeErr != nil {
 			return fail(probeErr)
@@ -431,11 +396,11 @@ func (e *Engine) Apply(ev Event, dry bool) (Result, error) {
 			if ev.Doze == "light" {
 				args = append(args, "light")
 			}
-			if err = e.remember("doze:owned", "unforce"); err != nil {
+			if err = e.remember("doze:owned", record); err != nil {
 				return fail(err)
 			}
-			deferUndo("doze:owned", func() error { _, x := e.R.Run("dumpsys", "deviceidle", "unforce"); return x })
-			if _, err = e.R.Run("dumpsys", args...); err != nil {
+			deferUndo("doze:owned", func() error { return e.restoreDoze(record) })
+			if err = e.forceDoze(boot, args...); err != nil {
 				return fail(err)
 			}
 			add("doze", "applied", ev.Doze)
@@ -444,21 +409,7 @@ func (e *Engine) Apply(ev Event, dry bool) (Result, error) {
 		add("doze", "disabled", "")
 	}
 	if ev.KillWiFi {
-		out, probeErr := e.R.Run("cmd", "wifi", "status")
-		if probeErr != nil {
-			return fail(fmt.Errorf("cannot determine prior Wi-Fi state: %w", probeErr))
-		}
-		wasOn, statusErr := originalWiFiEnabled(out)
-		if statusErr != nil {
-			return fail(statusErr)
-		}
-		if wasOn {
-			if err = e.remember("wifi-enabled", "true"); err != nil {
-				return fail(err)
-			}
-			deferUndo("wifi-enabled", func() error { _, x := e.R.Run("svc", "wifi", "enable"); return x })
-		}
-		if _, err = e.R.Run("svc", "wifi", "disable"); err != nil {
+		if err = e.applySetting("wifi-enabled", "false", deferUndo); err != nil {
 			return fail(err)
 		}
 		add("kill_wifi", "applied", "")
@@ -571,67 +522,12 @@ func protectedPackages(essentialsPath string) (map[string]bool, error) {
 	return protected, nil
 }
 
-// packageSuspended requires an unambiguous Android user-0 state; never infer
-// unsuspended merely from a missing, changed, or failed diagnostic command.
-func (e *Engine) packageSuspended(pkg string) (bool, error) {
-	output, err := e.R.Run("dumpsys", "package", pkg)
-	if err != nil {
-		return false, fmt.Errorf("inspect suspension of %s: %w", pkg, err)
-	}
-	found := false
-	wasSuspended := false
-	for _, line := range strings.Split(output, "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "User 0:") {
-			continue
-		}
-		for _, word := range strings.Fields(line) {
-			if !strings.HasPrefix(word, "suspended=") {
-				continue
-			}
-			if found {
-				return false, fmt.Errorf("ambiguous suspension state for %s", pkg)
-			}
-			found = true
-			switch word {
-			case "suspended=true":
-				wasSuspended = true
-			case "suspended=false":
-				wasSuspended = false
-			default:
-				return false, fmt.Errorf("unrecognized suspension state for %s: %q", pkg, word)
-			}
-		}
-	}
-	if !found {
-		return false, fmt.Errorf("missing user-0 suspension state for %s", pkg)
-	}
-	return wasSuspended, nil
-}
-
 func (e *Engine) suspendPackage(pkg string, deferUndo func(string, func() error)) error {
-	key := "suspend:user0:" + pkg
-	if _, managed := e.original[key]; managed {
-		// XBS already owns this transition from the original unsuspended state.
-		return nil
-	}
-	wasSuspended, err := e.packageSuspended(pkg)
-	if err != nil {
-		return err
-	}
-	if wasSuspended {
-		// Not ours to modify or to undo.
-		return nil
-	}
-	if err := e.remember(key, "false"); err != nil {
-		return err
-	}
-	deferUndo(key, func() error { _, restoreErr := e.R.Run("pm", "unsuspend", "--user", "0", pkg); return restoreErr })
-	return e.appAction("suspend", pkg)
+	return e.applySetting("suspend:user0:"+pkg, "true", deferUndo)
 }
 
 func (e *Engine) packages() ([]string, error) {
-	out, err := e.R.Run("pm", "list", "packages", "-3")
+	out, err := e.R.Run("pm", "list", "packages", "-3", "--user", "0")
 	if err != nil {
 		return nil, err
 	}
@@ -657,27 +553,13 @@ func filterPackages(user, allow, deny []string) []string {
 	return unique(r)
 }
 func (e *Engine) appAction(mode, pkg string) error {
-	switch mode {
-	case "kill":
-		_, err := e.R.Run("am", "force-stop", pkg)
-		return err
-	case "suspend":
-		_, err := e.R.Run("pm", "suspend", "--user", "0", pkg)
-		return err
-	case "nice":
-		out, err := e.R.Run("pidof", pkg)
-		if err != nil {
-			return nil
-		}
-		for _, pid := range strings.Fields(out) {
-			if err = e.renice(pid, 19); err != nil {
-				return err
-			}
-		}
-		return nil
+	if mode != "kill" || !packageName.MatchString(pkg) {
+		return fmt.Errorf("unsupported package action %q", mode)
 	}
-	return fmt.Errorf("unsupported app action %q", mode)
+	_, err := e.R.Run("am", "force-stop", "--user", "0", pkg)
+	return err
 }
+
 func readLines(path string) ([]string, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, nil
@@ -716,6 +598,9 @@ func readProc(path string) (map[string]int, error) {
 		if e != nil || n < -20 || n > 19 {
 			return nil, fmt.Errorf("proc_file line %d has invalid nice", i+1)
 		}
+		if old, ok := r[p[0]]; ok && old != n {
+			return nil, fmt.Errorf("conflicting duplicate process rule %q", p[0])
+		}
 		r[p[0]] = n
 	}
 	return r, nil
@@ -742,6 +627,11 @@ func (e *Engine) RestoreResources(ev Event, resources []string) (Result, error) 
 func (e *Engine) restoreScoped(ev Event, allowed map[string]bool) (Result, error) {
 	accept := func(key string) bool { return allowed == nil || allowed[RecoveryResource(key)] }
 	r := Result{Event: ev.Name}
+	for key := range e.original {
+		if RecoveryResource(key) == "" {
+			return r, fmt.Errorf("unrecognized recovery key %q; restoration refused", key)
+		}
+	}
 	add := func(f, s, d string) { r.Outcomes = append(r.Outcomes, Outcome{f, s, d}) }
 	var errs []string
 	fail := func(field string, err error) {
@@ -752,87 +642,72 @@ func (e *Engine) restoreScoped(ev Event, allowed map[string]bool) (Result, error
 			add(field, "restored", "")
 		}
 	}
-	// Restore every sysfs value from the exact pre-apply snapshot.
-	for key, old := range clone(e.original) {
+	// Validate the entire selected CPU roster before touching any sysfs path.
+	keys := []string{}
+	priorBoot := map[string]bool{}
+	for key, old := range e.original {
 		if strings.HasPrefix(key, "file:") && accept(key) {
-			p := strings.TrimPrefix(key, "file:")
-			err := e.R.Write(p, old)
-			fail("cpu", err)
-			if err == nil {
-				if journalErr := e.release(key); journalErr != nil {
-					fail("cpu_journal", journalErr)
-				}
+			_, stale, err := e.validateCPURecord(key, old)
+			if err != nil {
+				return r, err
 			}
+			priorBoot[key] = stale
+			keys = append(keys, key)
+		}
+	}
+	// Online first: a governor may be inaccessible while its CPU is offline.
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := onlineKey.MatchString(keys[i]), onlineKey.MatchString(keys[j])
+		if a != b {
+			return a
+		}
+		return keys[i] < keys[j]
+	})
+	for _, key := range keys {
+		if priorBoot[key] {
+			if err := e.release(key); err != nil {
+				return r, err
+			}
+			add("cpu", "prior_boot_retired", "no kernel mutation")
+			continue
+		}
+		err := e.restoreRemembered(key, func(old string) error { return e.restoreCPU(key, old) })
+		fail("cpu", err)
+		if err != nil {
+			return r, err
 		}
 	}
 	// Never unforce an idle state unless XBS recorded ownership of the
 	// force-idle operation. Older unjournaled Doze effects require a
 	// deliberate migration decision; do not guess during recovery.
-	if _, owned := e.original["doze:owned"]; owned && accept("doze:owned") {
-		_, err := e.R.Run("dumpsys", "deviceidle", "unforce")
-		fail("doze", err)
+	if old, owned := e.original["doze:owned"]; owned && accept("doze:owned") {
+		stale, err := e.dozePriorBoot(old)
+		if err == nil && !stale {
+			err = e.restoreDoze(old)
+		}
+		if stale && err == nil {
+			add("doze", "prior_boot_retired", "no idle mutation")
+		} else {
+			fail("doze", err)
+		}
 		if err == nil {
 			if journalErr := e.release("doze:owned"); journalErr != nil {
 				fail("doze_journal", journalErr)
 			}
 		}
 	}
-	if old, ok := e.original["wifi-enabled"]; ok && accept("wifi-enabled") {
-		want, _ := strconv.ParseBool(old)
-		var err error
-		if want {
-			_, err = e.R.Run("svc", "wifi", "enable")
-		}
-		fail("kill_wifi", err)
-		if err == nil {
-			if journalErr := e.release("wifi-enabled"); journalErr != nil {
-				fail("kill_wifi_journal", journalErr)
-			}
-		}
-	}
-	if old, ok := e.original["low_ram"]; ok && accept("low_ram") {
-		_, err := e.R.Run("resetprop", "-n", "ro.config.low_ram", old)
-		fail("low_ram", err)
-		if err == nil {
-			if journalErr := e.release("low_ram"); journalErr != nil {
-				fail("low_ram_journal", journalErr)
-			}
-		}
-	}
-	if old, ok := e.original["gms-enabled"]; ok && accept("gms-enabled") {
-		wasEnabled, _ := strconv.ParseBool(old)
-		var err error
-		if wasEnabled {
-			_, err = e.R.Run("pm", "enable", "com.google.android.gms")
-		}
-		fail("handle_gms", err)
-		if err == nil {
-			if journalErr := e.release("gms-enabled"); journalErr != nil {
-				fail("handle_gms_journal", journalErr)
-			}
-		}
-	}
-	// Restore only exact packages that XBS recorded as originally unsuspended.
-	// Never re-enumerate or unsuspend newly matched or pre-suspended packages.
-	for key, old := range clone(e.original) {
-		if !strings.HasPrefix(key, "suspend:user0:") || !accept(key) {
+	for _, key := range settingKeys(e.original) {
+		if !accept(key) {
 			continue
 		}
-		if old != "false" {
-			fail("handle_apps", fmt.Errorf("invalid suspension recovery state for %s", key))
-			continue
-		}
-		pkg := strings.TrimPrefix(key, "suspend:user0:")
-		if pkg == "" {
-			fail("handle_apps", errors.New("empty package in suspension snapshot"))
-			continue
-		}
-		_, err := e.R.Run("pm", "unsuspend", "--user", "0", pkg)
-		fail("handle_apps", err)
+		outcome, err := e.restoreSetting(key, e.original[key])
 		if err == nil {
-			if journalErr := e.release(key); journalErr != nil {
-				fail("suspend_journal", journalErr)
-			}
+			err = e.release(key)
+		}
+		if err != nil {
+			fail(key, err)
+		} else {
+			add(key, outcome, "verified setting recovery")
 		}
 	}
 	for key, old := range clone(e.original) {
@@ -868,18 +743,7 @@ func (e *Engine) Maintain(ev Event) error {
 	if err != nil {
 		return err
 	}
-	for n, nice := range rules {
-		out, x := e.R.Run("pidof", n)
-		if x != nil {
-			continue
-		}
-		for _, pid := range strings.Fields(out) {
-			if x = e.renice(pid, nice); x != nil {
-				return x
-			}
-		}
-	}
-	return nil
+	return e.applyPriorityRules(nil, rules)
 }
 
 func MarshalResult(r Result) map[string]any {

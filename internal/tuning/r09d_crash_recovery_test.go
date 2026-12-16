@@ -26,6 +26,7 @@ func (r *r09dTripRunner) Run(name string, args ...string) (string, error) {
 	return out, err
 }
 func (r *r09dTripRunner) Write(path, value string) error {
+	path = fixtureGovernorAlias(r.files, path)
 	err := r.r09cAndroid.Write(path, value)
 	if err == nil && !r.fired && r.trip == "write:"+path+"="+value {
 		r.fired = true
@@ -53,7 +54,7 @@ func TestR09DPostEffectCrashRecoveryMatrix(t *testing.T) {
 	cases := []struct{ name, trip string }{
 		{"governor", "write:" + governor + "=powersave"},
 		{"cpu-online", "write:" + online + "=0"},
-		{"gms", "run:pm disable com.google.android.gms"},
+		{"gms", "run:pm disable --user 0 com.google.android.gms"},
 		{"low-ram", "run:resetprop -n ro.config.low_ram true"},
 		{"doze", "run:dumpsys deviceidle force-idle"},
 		{"wifi", "run:svc wifi disable"},
@@ -109,7 +110,7 @@ func TestR09DPostEffectCrashRecoveryMatrix(t *testing.T) {
 func TestR09DRestoreFailureRetainsJournal(t *testing.T) {
 	for _, tc := range []struct{ name, failedCommand, failedWrite, key string }{
 		{"cpu-governor", "", "=schedutil", "file:/sys/devices/system/cpu/cpu1/cpufreq/scaling_governor"},
-		{"gms", "pm enable com.google.android.gms", "", "gms-enabled"},
+		{"gms", "pm enable --user 0 com.google.android.gms", "", "gms-enabled"},
 		{"wifi", "svc wifi enable", "", "wifi-enabled"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -162,7 +163,7 @@ func TestR09DSnapshotCopyIsolation(t *testing.T) {
 	copy1 := engine.Snapshot()
 	copy1["wifi-enabled"] = "false"
 	delete(copy1, "wifi-enabled")
-	if engine.Snapshot()["wifi-enabled"] != "true" {
+	if !strings.HasPrefix(engine.Snapshot()["wifi-enabled"], "v1:true:false:") {
 		t.Fatalf("caller mutated WAL: %v", engine.Snapshot())
 	}
 	rebooted := New(android)

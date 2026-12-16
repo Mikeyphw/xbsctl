@@ -29,11 +29,21 @@ func (r *r01eRunner) Read(path string) (string, error) {
 }
 func (r *r01eRunner) Run(n string, args ...string) (string, error) {
 	cmd := strings.TrimSpace(n + " " + strings.Join(args, " "))
+	if n == "renice" && len(args) == 3 {
+		end := strings.LastIndex(r.stat, ")")
+		fields := strings.Fields(r.stat[end+2:])
+		fields[16] = args[0]
+		r.stat = r.stat[:end+2] + strings.Join(fields, " ")
+	}
 	switch cmd {
-	case "pm list packages -d com.google.android.gms":
+	case "dumpsys deviceidle force-idle", "dumpsys deviceidle force-idle light":
+		r.forced = "true"
+	case "dumpsys deviceidle unforce":
+		r.forced = "false"
+	case "pm list packages -d --user 0 com.google.android.gms":
 		r.calls = append(r.calls, cmd)
 		return r.disabled, nil
-	case "pm list packages -e com.google.android.gms":
+	case "pm list packages -e --user 0 com.google.android.gms":
 		r.calls = append(r.calls, cmd)
 		return r.enabled, nil
 	case "dumpsys deviceidle get force":
@@ -63,7 +73,7 @@ func TestR01EPIDIdentitySurvivesStartAndRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := "nice:771@123456"
-	if e.Snapshot()[key] != "0" {
+	if !strings.HasPrefix(e.Snapshot()[key], "0:10:") {
 		t.Fatalf("identity journal missing: %#v", e.Snapshot())
 	}
 	if _, err := e.Restore(safeEvent()); err != nil {
@@ -176,7 +186,7 @@ func TestR01EDozeOwnsAndReleasesForcedIdle(t *testing.T) {
 	if _, err := e.Apply(ev, false); err != nil {
 		t.Fatal(err)
 	}
-	if e.Snapshot()["doze:owned"] != "unforce" {
+	if !strings.HasPrefix(e.Snapshot()["doze:owned"], "unforce:") {
 		t.Fatal("missing Doze WAL")
 	}
 	if _, err := e.Restore(ev); err != nil {
@@ -196,7 +206,7 @@ func TestR01EGMSRejectsSuffixCollisionAndAmbiguousState(t *testing.T) {
 		if _, err := e.Apply(ev, false); err == nil {
 			t.Fatalf("ambiguous GMS state accepted %q %q", pair[0], pair[1])
 		}
-		if r01eRan(r.calls, "pm disable com.google.android.gms") {
+		if r01eRan(r.calls, "pm disable --user 0 com.google.android.gms") {
 			t.Fatal("disabled GMS without verified initial state")
 		}
 	}
@@ -214,7 +224,7 @@ func TestR01EGMSInitiallyDisabledDoesNotReenable(t *testing.T) {
 	if _, err := e.Restore(ev); err != nil {
 		t.Fatal(err)
 	}
-	if r01eRan(r.calls, "pm enable com.google.android.gms") {
+	if r01eRan(r.calls, "pm enable --user 0 com.google.android.gms") {
 		t.Fatal("enabled formerly disabled GMS")
 	}
 }

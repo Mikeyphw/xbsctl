@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 
@@ -26,6 +27,14 @@ func (r *recoveryRunner) Run(name string, args ...string) (string, error) {
 	}
 	// R01E probes existing forced-idle ownership before journaling. This
 	// simulated Android runner must return a definite observed state, not "".
+	if name == "dumpsys" {
+		switch strings.Join(args, " ") {
+		case "deviceidle force-idle", "deviceidle force-idle light":
+			r.preForcedDoze = true
+		case "deviceidle unforce":
+			r.preForcedDoze = false
+		}
+	}
 	if name == "dumpsys" && strings.Join(args, " ") == "deviceidle get force" {
 		if r.preForcedDoze {
 			return "true", nil
@@ -35,6 +44,19 @@ func (r *recoveryRunner) Run(name string, args ...string) (string, error) {
 	return "", nil
 }
 func (r *recoveryRunner) Read(p string) (string, error) {
+	if v, ok := r.files[p]; ok {
+		return v, nil
+	}
+	if p == "/proc/sys/kernel/random/boot_id" {
+		return safeBoot, nil
+	}
+	if p == "/sys/devices/system/cpu/present" || p == "/sys/devices/system/cpu/possible" {
+		return "0-3", nil
+	}
+	if strings.HasPrefix(p, "/sys/devices/system/cpu/cpufreq/policy") && strings.HasSuffix(p, "/related_cpus") {
+		return strings.TrimPrefix(filepath.Base(filepath.Dir(p)), "policy"), nil
+	}
+	p = fixtureAlias(p)
 	v, ok := r.files[p]
 	if !ok {
 		return "", os.ErrNotExist
@@ -42,22 +64,65 @@ func (r *recoveryRunner) Read(p string) (string, error) {
 	return v, nil
 }
 func (r *recoveryRunner) Write(p, v string) error {
+	p = fixtureAlias(p)
 	if r.fail {
 		return errors.New("injected restore refusal")
 	}
 	r.files[p] = v
 	return nil
 }
-func (r *recoveryRunner) Glob(string) ([]string, error) { return nil, nil }
+func fixtureAlias(p string) string {
+	if strings.HasPrefix(p, "/sys/devices/system/cpu/cpufreq/policy") && strings.HasSuffix(p, "/scaling_governor") {
+		id := strings.TrimPrefix(filepath.Base(filepath.Dir(p)), "policy")
+		return "/sys/devices/system/cpu/cpu" + id + "/cpufreq/scaling_governor"
+	}
+	return p
+}
+func (r *recoveryRunner) Glob(pattern string) ([]string, error) {
+	if pattern == "/sys/devices/system/cpu/cpu[0-9]*" {
+		return []string{"/sys/devices/system/cpu/cpu0", "/sys/devices/system/cpu/cpu1", "/sys/devices/system/cpu/cpu2", "/sys/devices/system/cpu/cpu3"}, nil
+	}
+	if pattern != "/sys/devices/system/cpu/cpufreq/policy[0-9]*" {
+		return nil, nil
+	}
+	var out []string
+	for p := range r.files {
+		if strings.HasPrefix(p, "/sys/devices/system/cpu/cpu") && strings.HasSuffix(p, "/cpufreq/scaling_governor") {
+			id := strings.TrimPrefix(filepath.Base(filepath.Dir(filepath.Dir(p))), "cpu")
+			out = append(out, "/sys/devices/system/cpu/cpufreq/policy"+id)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// Acquire an actual bound WAL through the production Apply path, then use it
+// to exercise daemon restart with an already-mutated simulated kernel.
+func fixtureCPUWAL(t *testing.T, values map[string]string) map[string]string {
+	t.Helper()
+	r := &recoveryRunner{files: map[string]string{}}
+	var cores []string
+	for p, v := range values {
+		r.files[p] = v
+		cores = append(cores, filepath.Base(filepath.Dir(filepath.Dir(p))))
+	}
+	sort.Strings(cores)
+	e := tuning.New(r)
+	ev := tuning.Event{Name: "fixture", HandleCores: strings.Join(cores, " "), DisableCores: "false", HandleApps: "false", HandleGMS: "false", Doze: "false"}
+	if _, err := e.Apply(ev, false); err != nil {
+		t.Fatal(err)
+	}
+	return e.Snapshot()
+}
 
 func TestRestartRestoresWALBeforeReapplyingProfiles(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XBS_RUNTIME_DIR", filepath.Join(dir, "runtime"))
 	t.Setenv("XBS_EXTERNAL_ROOT", filepath.Join(dir, "external"))
-	const path = "/sandbox/fake/sysfs-governor"
+	const path = "/sys/devices/system/cpu/cpu1/cpufreq/scaling_governor"
 	cfg := config.Default()
 	previous := &state{Mode: "normal", Active: map[string]bool{}, EffectResults: map[string]any{}}
-	if err := persistRuntimeSnapshot(cfg, previous, map[string]string{"file:" + path: "schedutil"}); err != nil {
+	if err := persistRuntimeSnapshot(cfg, previous, fixtureCPUWAL(t, map[string]string{path: "schedutil"})); err != nil {
 		t.Fatal(err)
 	}
 	originalData, err := os.ReadFile(runtimeStatePath())
@@ -90,18 +155,18 @@ func TestFailedRestartRestorationRetainsJournal(t *testing.T) {
 	t.Setenv("XBS_RUNTIME_DIR", filepath.Join(dir, "runtime"))
 	t.Setenv("XBS_EXTERNAL_ROOT", filepath.Join(dir, "external"))
 	cfg := config.Default()
-	const path = "/sandbox/fake/cpu"
+	const path = "/sys/devices/system/cpu/cpu1/cpufreq/scaling_governor"
 	state1 := &state{Mode: "normal", Active: map[string]bool{}, EffectResults: map[string]any{}}
-	if err := persistRuntimeSnapshot(cfg, state1, map[string]string{"file:" + path: "before"}); err != nil {
+	if err := persistRuntimeSnapshot(cfg, state1, fixtureCPUWAL(t, map[string]string{path: "schedutil"})); err != nil {
 		t.Fatal(err)
 	}
-	engine := tuning.New(&recoveryRunner{files: map[string]string{path: "after"}, fail: true})
+	engine := tuning.New(&recoveryRunner{files: map[string]string{path: "powersave"}, fail: true})
 	state2 := &state{Mode: "normal", Active: map[string]bool{}, EffectResults: map[string]any{}}
 	bindEngineJournal(engine, cfg, state2)
 	if err := recoverRuntimeState(engine, cfg, state2, false); err == nil {
 		t.Fatal("incomplete restore accepted")
 	}
-	if engine.Snapshot()["file:"+path] != "before" {
+	if !strings.HasSuffix(engine.Snapshot()["file:"+path], ":schedutil") {
 		t.Fatal("lost recovery record")
 	}
 	if _, err := os.Stat(runtimeStatePath()); err != nil {
@@ -140,7 +205,7 @@ func engineJournalRecord(engine *tuning.Engine) error {
 	if !result.Applied {
 		return errors.New("synthetic Doze not committed")
 	}
-	if engine.Snapshot()["doze:owned"] != "unforce" {
+	if !strings.HasPrefix(engine.Snapshot()["doze:owned"], "unforce:") {
 		return errors.New("snapshot absent")
 	}
 	return nil

@@ -34,7 +34,7 @@ func TestR01EJournalCommittedBeforeDozeForce(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if !strings.Contains(string(b), `"doze:owned":"unforce"`) {
+			if !strings.Contains(string(b), `"doze:owned":"unforce:`) {
 				return errors.New("missing durable Doze WAL before mutation")
 			}
 			forced = true

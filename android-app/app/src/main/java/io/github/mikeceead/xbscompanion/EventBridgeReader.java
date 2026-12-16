@@ -6,7 +6,7 @@ import android.content.Context;
 final class EventBridgeReader {
     private EventBridgeReader() {}
 
-    static XbsSnapshot read(Context context) {
+    static synchronized XbsSnapshot read(Context context) {
         Context app = context.getApplicationContext();
         long now = System.currentTimeMillis();
         XbsRootApi.CommandOutput output = XbsRootApi.runRootLarge(verifiedCommand(), 20);
@@ -35,7 +35,7 @@ final class EventBridgeReader {
         }
 
         XbsSnapshot snapshot = XbsSnapshot.parse(envelope.snapshotJson);
-        if (!snapshot.available) {
+        if (!snapshot.available && !"normal".equals(snapshot.mode) && !"paused".equals(snapshot.mode) && !"safe".equals(snapshot.mode) && !"recovery_required".equals(snapshot.mode)) {
             return rejectSecurityFailure(app, now, "invalid_verified_snapshot", snapshot.error, envelope);
         }
         if ((!decision.duplicate || decision.keyRotated)
@@ -43,25 +43,29 @@ final class EventBridgeReader {
             return rejectSecurityFailure(app, now, "cursor_persist_failed",
                 "Authenticated snapshot could not be durably recorded", envelope);
         }
-        EventBridgeStore.save(app, EventBridgeReport.authenticated(now, envelope.algorithm,
+        EventBridgeReport report = EventBridgeReport.authenticated(now, envelope.algorithm,
             envelope.keyId, envelope.sequence, envelope.issuedAt, envelope.digest,
-            decision.duplicate, decision.keyRotated));
-        return snapshot;
+            decision.duplicate, decision.keyRotated);
+        EventBridgeStore.save(app, report);
+        snapshot.history=envelope.history;
+        return snapshot.withObservation(report);
     }
 
     private static XbsSnapshot fallback(Context context, long now, String reasonCode, String detail,
                                         EventBridgeEnvelope envelope) {
         XbsSnapshot snapshot = XbsRootApi.readLegacySnapshot();
-        EventBridgeStore.save(context, EventBridgeReport.fallback(now, reasonCode, detail,
-            envelope.sequence, envelope.issuedAt, envelope.digest, false, snapshot.available));
-        return snapshot;
+        EventBridgeReport report = EventBridgeReport.fallback(now, reasonCode, detail,
+            envelope.sequence, envelope.issuedAt, envelope.digest, false, snapshot.available);
+        EventBridgeStore.save(context, report);
+        return snapshot.withObservation(report);
     }
 
     private static XbsSnapshot rejectSecurityFailure(Context context, long now, String reasonCode,
                                                      String detail, EventBridgeEnvelope envelope) {
-        EventBridgeStore.save(context, EventBridgeReport.fallback(now, reasonCode, detail,
-            envelope.sequence, envelope.issuedAt, envelope.digest, true, false));
-        return XbsSnapshot.unavailable("Authenticated event bridge rejected the snapshot: " + detail);
+        EventBridgeReport report = EventBridgeReport.fallback(now, reasonCode, detail,
+            envelope.sequence, envelope.issuedAt, envelope.digest, true, false);
+        EventBridgeStore.save(context, report);
+        return XbsSnapshot.unavailable("Authenticated event bridge rejected the snapshot: " + detail).withObservation(report);
     }
 
     static String verifiedCommand() {

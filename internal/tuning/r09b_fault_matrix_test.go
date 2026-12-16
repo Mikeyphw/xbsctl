@@ -38,7 +38,7 @@ func TestR09BWALFailureMatrix(t *testing.T) {
 		writes := 0
 		e.SetJournal(func(next map[string]string) error {
 			writes++
-			if next["file:"+p] != "schedutil" {
+			if recordOld("file:"+p, next["file:"+p]) != "schedutil" {
 				t.Fatalf("preimage absent: %v", next)
 			}
 			return errors.New("r09b injected fsync failure")
@@ -68,7 +68,7 @@ func TestR09BRollbackFailureRecovery(t *testing.T) {
 	if err == nil || res.Applied || !strings.Contains(err.Error(), "rollback incomplete") {
 		t.Fatalf("rollback fault hidden: %+v err=%v", res, err)
 	}
-	if e.Snapshot()["file:"+p] != "schedutil" || f.files[p] != "powersave" {
+	if recordOld("file:"+p, e.Snapshot()["file:"+p]) != "schedutil" || f.files[p] != "powersave" {
 		t.Fatalf("recovery preimage lost: %v files=%v", e.Snapshot(), f.files)
 	}
 	f.fail = ""
@@ -86,7 +86,7 @@ func TestR09BRestartSnapshotRestore(t *testing.T) {
 		t.Fatalf("apply: %+v %v", res, err)
 	}
 	evidence := e.Snapshot()
-	if evidence["file:"+p] != "schedutil" || f.files[p] != "powersave" {
+	if recordOld("file:"+p, evidence["file:"+p]) != "schedutil" || f.files[p] != "powersave" {
 		t.Fatalf("wrong durable preimage %v", evidence)
 	}
 	restarted := New(f)
@@ -97,7 +97,7 @@ func TestR09BRestartSnapshotRestore(t *testing.T) {
 	if f.files[p] != "schedutil" || len(restarted.Snapshot()) != 0 {
 		t.Fatalf("restart restore mismatch files=%v snapshot=%v", f.files, restarted.Snapshot())
 	}
-	if e.Snapshot()["file:"+p] != "schedutil" {
+	if recordOld("file:"+p, e.Snapshot()["file:"+p]) != "schedutil" {
 		t.Fatal("snapshot ownership aliasing across engines")
 	}
 }

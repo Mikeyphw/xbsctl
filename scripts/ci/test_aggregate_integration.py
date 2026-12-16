@@ -508,4 +508,18 @@ class R11AHistoryTests(Ui04SecondHotfixTests):
         self.merge(self.merged,self.r11,self.git('rev-parse',self.merged+'^{tree}'))
         with self.assertRaisesRegex(Refused,'R11A_MERGE_TREE_DRIFT'):reviewed_stage(self.root)
 
+class R11BHistoryTests(R11AHistoryTests):
+    def test_r11b_candidate_merge_and_extra_paths(self):
+        from unittest.mock import patch
+        import gx06_stack_gate as g
+        previous=self.merge(self.merged,self.r11,self.git('rev-parse',self.r11+'^{tree}'))
+        with patch.multiple(g,R11A_MERGED_HEAD=previous,R11A_PUBLISHED_HEAD=self.r11,
+                            R11A_MERGED_TREE=self.git('rev-parse','HEAD^{tree}'),R11B_CHANGED_PATHS=frozenset({'r11b'})):
+            new=self.commit('R11B',{'r11b':'recovery'})
+            self.assertEqual(g.reviewed_stage(self.root),'R11B')
+            self.merge(previous,new,self.git('rev-parse',new+'^{tree}'))
+            self.assertEqual(g.reviewed_stage(self.root),'R11B_MAIN')
+            self.at(previous);self.commit('bad',{'r11b':'recovery','evil':'no'})
+            with self.assertRaisesRegex(g.Refused,'CHANGED_PATHS_DRIFT R11B'):g.reviewed_stage(self.root)
+
 if __name__=='__main__':unittest.main(verbosity=2)

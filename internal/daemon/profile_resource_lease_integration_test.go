@@ -13,17 +13,27 @@ import (
 type r01dRootRecorder struct {
 	r01cRootRecorder
 	failLowRestore bool
+	lowRAM         bool
 }
 
 func (r *r01dRootRecorder) Run(n string, args ...string) (string, error) {
 	cmd := strings.TrimSpace(n + " " + strings.Join(args, " "))
 	if cmd == "getprop ro.config.low_ram" {
 		r.calls = append(r.calls, cmd)
+		if r.lowRAM {
+			return "true", nil
+		}
 		return "false", nil
 	}
 	if cmd == "resetprop -n ro.config.low_ram false" && r.failLowRestore {
 		r.calls = append(r.calls, cmd)
 		return "", errors.New("low-ram revert refused")
+	}
+	if cmd == "resetprop -n ro.config.low_ram true" {
+		r.lowRAM = true
+	}
+	if cmd == "resetprop -n ro.config.low_ram false" {
+		r.lowRAM = false
 	}
 	return r.r01cRootRecorder.Run(n, args...)
 }
@@ -54,7 +64,7 @@ func TestR01DStoppingOneLeaseDoesNotRestorePeer(t *testing.T) {
 	if r.count("svc wifi enable") != 1 || r.count("resetprop -n ro.config.low_ram false") != 0 {
 		t.Fatalf("peer lease released: %v", r.calls)
 	}
-	if !s.Active["charging"] || s.Active["boot"] || e.Snapshot()["low_ram"] != "false" {
+	if !s.Active["charging"] || s.Active["boot"] || !strings.HasPrefix(e.Snapshot()["low_ram"], "v1:false:true:") {
 		t.Fatalf("peer journal lost: active=%v snapshot=%v", s.Active, e.Snapshot())
 	}
 	if err := r01cCommand(t, ctl, e, cfg, s, "stop", "charging"); err != nil {
@@ -74,7 +84,7 @@ func TestR01DReverseStopOrderPreservesWiFiLease(t *testing.T) {
 	if err := r01cCommand(t, ctl, e, cfg, s, "stop", "charging"); err != nil {
 		t.Fatal(err)
 	}
-	if r.count("svc wifi enable") != 0 || e.Snapshot()["wifi-enabled"] != "true" {
+	if r.count("svc wifi enable") != 0 || !strings.HasPrefix(e.Snapshot()["wifi-enabled"], "v1:true:false:") {
 		t.Fatalf("wifi lease released: %v", r.calls)
 	}
 	if err := r01cCommand(t, ctl, e, cfg, s, "stop", "boot"); err != nil {
@@ -115,7 +125,7 @@ func TestR01DFailedScopedRestoreRetainsOnlyOwnerRecord(t *testing.T) {
 	if err := r01cCommand(t, ctl, e, cfg, s, "stop", "charging"); err == nil || s.Mode != "recovery_required" {
 		t.Fatalf("incomplete recovery not quarantined: %v mode=%s", err, s.Mode)
 	}
-	if e.Snapshot()["wifi-enabled"] != "true" || e.Snapshot()["low_ram"] != "false" {
+	if !strings.HasPrefix(e.Snapshot()["wifi-enabled"], "v1:true:false:") || !strings.HasPrefix(e.Snapshot()["low_ram"], "v1:false:true:") {
 		t.Fatalf("lost owned WAL: %v", e.Snapshot())
 	}
 	if r.count("svc wifi enable") != 0 {

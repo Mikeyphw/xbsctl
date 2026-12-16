@@ -13,6 +13,8 @@ public final class R05aDaemonReceiptTest {
         assertFalse(R05aDaemonReceipt.inspect("XBSctl --json start manual",0,response("queued","start","{\"available\":true}"),"").applied());
         assertFalse(R05aDaemonReceipt.inspect("XBSctl --json stop manual",0,response("applied","start","{\"available\":true}"),"").applied());
         assertFalse(R05aDaemonReceipt.inspect("XBSctl --json start manual",0,response("applied","start","{\"available\":true,\"active_events\":[]}"),"").applied());
+        assertFalse(R05aDaemonReceipt.inspect("XBSctl --json start charging",0,response("applied","start","{\"available\":true,\"active_events\":[\"manual\"]}"),"").applied());
+        assertTrue(R05aDaemonReceipt.inspect("XBSctl --json start --wait",0,response("applied","start","{\"available\":true,\"active_events\":[\"manual\"]}"),"").applied());
     }
     @Test public void noUnknownOutcomeBecomesSuccess(){
         for(String status:new String[]{"timeout","unknown","queued","failed"}){

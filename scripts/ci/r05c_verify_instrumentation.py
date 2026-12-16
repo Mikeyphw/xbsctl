@@ -11,7 +11,8 @@ import xml.etree.ElementTree as ET
 
 EXPECTED_CLASSES = {
  'R05cBridgeReplayInstrumentedTest': 4,
- 'R05cTaskerBoundaryInstrumentedTest': 4,
+ 'R11eHistoryInstrumentedTest': 4,
+ 'R05cTaskerBoundaryInstrumentedTest': 5,
  'R05cLifecycleInstrumentedTest': 3,
  'R05cUiSmokeInstrumentedTest': 1,
  'PostAuditPendingCommandInstrumentedTest': 3,
@@ -53,6 +54,10 @@ def verify(directory:Path, expected=None):
         if len(names[name]) < minimum:
             raise Refused('R05C_INSTRUMENTATION_MISSING_CASES '+name+' got='+str(len(names[name]))+' minimum='+str(minimum))
     total=sum(map(len,names.values()))
+    if expected is None and 'taskerKeystoreContinuityDetectsReplacementWithoutExport' not in names['R05cTaskerBoundaryInstrumentedTest']:
+        raise Refused('R05C_TASKER_KEYSTORE_CONTINUITY_CASE_MISSING')
+    if expected is None and not {'rapidHistoryConsumptionIsOrderedAndDuplicateSafe','interruptedDispatchNeverReplaysAndPendingResumes','disjointProfileEditsMergeButConflictsRefuse','changedHostIdentitySuppressesQueuedBroadcast'} <= names['R11eHistoryInstrumentedTest']:
+        raise Refused('R11E_HISTORY_CASES_MISSING')
     if total<16:raise Refused('R05C_INSTRUMENTATION_TOO_FEW_CASES '+str(total))
     print('XBS_R05C_API36_INSTRUMENTATION_CASES_PASS '+str(total))
     for name in sorted(names):print('XBS_R05C_CLASS_PASS '+name+' count='+str(len(names[name])))
