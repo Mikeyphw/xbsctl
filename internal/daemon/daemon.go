@@ -28,27 +28,39 @@ type options struct {
 	interval time.Duration
 }
 type state struct {
-	Mode             string
-	Active           map[string]bool
-	LastAppliedEvent string
-	LastAppliedTime  string
-	LastReloadTime   string
-	LastError        string
-	LastErrorTime    string
-	LogLevel         any
-	ConfigSHA256     string
-	EffectResults    map[string]any
-	QuitRequested    bool
-	DryRun           bool
-	AutoOwned        map[string]bool
-	AutoPending      *autoPending
-	AutoPlanner      *autoevents.Planner
-	AutoBlocked      bool
-	AutoReport       map[string]any
-	AutoDesired      []string
+	Mode                  string
+	Active                map[string]bool
+	LastAppliedEvent      string
+	LastAppliedTime       string
+	LastReloadTime        string
+	LastError             string
+	LastErrorTime         string
+	LogLevel              any
+	ConfigSHA256          string
+	ConfigGenerationKnown bool
+	DiskConfigSHA         string
+	ConfigConflict        bool
+	EffectResults         map[string]any
+	QuitRequested         bool
+	DryRun                bool
+	AutoOwned             map[string]bool
+	AutoPending           *autoPending
+	AutoPermitID          string // in-memory only: a prior daemon cannot authorize an automatic effect
+	BootOnceOwned         *bool  // nil means legacy/unattributed; false is explicitly manual
+	AutoPlanner           *autoevents.Planner
+	AutoBlocked           bool
+	AutoReport            map[string]any
+	AutoDesired           []string
+	BridgeEnabled         bool
+	BridgeLive            bool
+	BridgeChange          map[string]any
+	BridgePublished       time.Time
 }
 
 func Main(args []string, stdout io.Writer, stderr io.Writer) int {
+	if len(args) == 1 && args[0] == "--supervise" {
+		return supervise(stdout, stderr)
+	}
 	opts, err := parse(args)
 	if err != nil {
 		fmt.Fprintln(stderr, "XtremeBSd:", err)
@@ -64,13 +76,26 @@ func Main(args []string, stdout io.Writer, stderr io.Writer) int {
 	if configured, ok := get(cfg, "header.dry_run").(bool); ok && configured {
 		opts.dryRun = true
 	}
-	s := &state{Mode: "normal", Active: map[string]bool{}, AutoOwned: map[string]bool{}, LogLevel: get(cfg, "header.log_level"), ConfigSHA256: loadedSHA, EffectResults: map[string]any{}, DryRun: opts.dryRun}
+	s := &state{Mode: "normal", Active: map[string]bool{}, AutoOwned: map[string]bool{}, LogLevel: get(cfg, "header.log_level"), ConfigSHA256: loadedSHA, ConfigGenerationKnown: true, EffectResults: map[string]any{}, DryRun: opts.dryRun, BridgeEnabled: !opts.once}
 	// A second daemon must never race this instance on the .work queue.
 	lock, lockErr := acquireDaemonLock()
 	if lockErr != nil {
 		return finish(stdout, opts, false, "daemon singleton lock: "+lockErr.Error(), 6)
 	}
 	defer lock.Close()
+	engine := tuning.New(nil)
+	// Only a bound, explicitly requested restoration can reconcile a partial
+	// applying phase before the immutable UNKNOWN barrier.
+	if err := recoverInterruptedSafe(engine, cfg, loadedSHA, opts.dryRun); err != nil {
+		s.Mode = "recovery_required"
+		s.LastError = "safe restoration reconciliation: " + err.Error()
+		// If a bounded restore cannot be proved, retain the normal immutable
+		// unknown receipt rather than leaving a caller indefinitely queued.
+		_, _ = control.PendingUnknown(ctlPath(cfg))
+		s.LastErrorTime = now()
+		_ = writeStatus(cfg, s)
+		return finish(stdout, opts, false, s.LastError, 6)
+	}
 	// Command-phase recovery MUST precede journal reconciliation and active
 	// profile replay. Otherwise an interrupted root command could execute twice.
 	unknown, scanErr := control.PendingUnknown(ctlPath(cfg))
@@ -81,7 +106,6 @@ func Main(args []string, stdout io.Writer, stderr io.Writer) int {
 		_ = writeStatus(cfg, s)
 		return finish(stdout, opts, false, s.LastError, 6)
 	}
-	engine := tuning.New(nil)
 	bindEngineJournal(engine, cfg, s)
 	if err := recoverRuntimeState(engine, cfg, s, opts.dryRun); err != nil {
 		// Never begin the control loop with a failed recovery; preserve the
@@ -92,6 +116,7 @@ func Main(args []string, stdout io.Writer, stderr io.Writer) int {
 		_ = writeStatus(cfg, s)
 		return finish(stdout, opts, false, s.LastError, 6)
 	}
+	s.BridgeLive = !opts.once
 	if err := writeStatus(cfg, s); err != nil {
 		return finish(stdout, opts, false, err.Error(), 6)
 	}
@@ -122,7 +147,7 @@ func Main(args []string, stdout io.Writer, stderr io.Writer) int {
 		_ = writeStatus(cfg, s)
 		return finish(stdout, opts, false, s.LastError, 6)
 	} else if started {
-		if err := writeStatus(cfg, s); err != nil {
+		if err := writeStatusFile(s); err != nil {
 			return finish(stdout, opts, false, err.Error(), 6)
 		}
 		change := map[string]any{"type": "profile", "name": "boot", "state": "active", "source": "boot_once", "timestamp": time.Now().Unix()}
@@ -138,13 +163,22 @@ func Main(args []string, stdout io.Writer, stderr io.Writer) int {
 	signal.Notify(sigc, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	defer signal.Stop(sigc)
 	for {
+		if refreshConfigConflict(s) {
+			if err := writeStatus(cfg, s); err != nil {
+				return finish(stdout, opts, false, err.Error(), 6)
+			}
+		}
 		change, err := processCtl(engine, cfg, s, opts.dryRun)
 		if err != nil {
 			s.LastError = err.Error()
 			s.LastErrorTime = now()
 		}
 		if change != nil || err != nil {
-			if writeErr := writeStatus(cfg, s); writeErr != nil {
+			write := writeStatus
+			if change != nil {
+				write = func(_ map[string]any, st *state) error { return writeStatusFile(st) }
+			}
+			if writeErr := write(cfg, s); writeErr != nil {
 				return finish(stdout, opts, false, "status publication failed: "+writeErr.Error(), 6)
 			}
 		}
@@ -199,15 +233,24 @@ func Main(args []string, stdout io.Writer, stderr io.Writer) int {
 				}
 			}
 		}
+		// Refresh authenticated liveness even when no profile changes. Do not
+		// re-sign external shared-storage status or advance the command journal.
+		if time.Since(s.BridgePublished) >= 30*time.Second {
+			if err := writeStatus(cfg, s); err != nil {
+				return finish(stdout, opts, false, "heartbeat status: "+err.Error(), 6)
+			}
+		}
 		select {
 		case <-time.After(opts.interval):
 		case <-sigc:
+			s.BridgeLive = false
 			if err := restoreActive(engine, cfg, s); err != nil {
 				s.LastError = err.Error()
 				s.LastErrorTime = now()
 				_ = writeStatus(cfg, s)
 				return finish(stdout, opts, false, "shutdown restoration failed: "+err.Error(), 6)
 			}
+			forgetAutomaticOwnership(s)
 			s.Active = map[string]bool{}
 			s.Mode = "normal"
 			if err := persistRuntimeState(engine, cfg, s); err != nil {
@@ -269,10 +312,22 @@ func processCtl(engine *tuning.Engine, cfg map[string]any, s *state, dryRun bool
 		return nil, qerr
 	}
 	cmdline := ""
+	var autoCancellation bool
+	var uncertainCompletion bool
 	if reqPath != "" {
 		cmdline = strings.TrimSpace(req.Command + " " + req.Event)
 		defer func() {
-			if ackErr := control.CompleteRequest(ctl, req, retErr); ackErr != nil {
+			ackCause := retErr
+			if autoCancellation {
+				ackCause = control.ErrAutomaticSuperseded
+			}
+			if uncertainCompletion {
+				s.Mode = "recovery_required"
+				retErr = errors.Join(retErr, control.CompleteUnknownRequest(ctl, req))
+				return // keep the claim and its applying marker
+			}
+			if ackErr := control.CompleteRequest(ctl, req, ackCause); ackErr != nil {
+				s.Mode = "recovery_required"
 				// Preserve the .work file if the receipt could not be written.
 				// The next daemon refuses to replay that interrupted claim.
 				retErr = errors.Join(retErr, fmt.Errorf("durable command acknowledgement: %w", ackErr))
@@ -303,7 +358,23 @@ func processCtl(engine *tuning.Engine, cfg map[string]any, s *state, dryRun bool
 	if !eventExists(cfg, event) {
 		return nil, fmt.Errorf("unknown event: %s", event)
 	}
+	if s.ConfigGenerationKnown {
+		refreshConfigConflict(s)
+	}
+	if (cmd == "start" || cmd == "resume") && s.ConfigGenerationKnown {
+		if s.ConfigConflict {
+			if req.Origin == "automatic" {
+				autoCancellation = true
+				return nil, nil
+			}
+			return nil, fmt.Errorf("configuration changed on disk; reload the exact generation before applying new effects")
+		}
+	}
 	if reqPath != "" {
+		if req.Origin == "automatic" && !automaticRequestCurrent(engine, cfg, s, req) {
+			autoCancellation = true
+			return nil, nil // definitely not executed; durable failed receipt, not applied
+		}
 		if err := validateAutoRequest(cfg, s, req); err != nil {
 			return nil, err
 		}
@@ -311,6 +382,9 @@ func processCtl(engine *tuning.Engine, cfg map[string]any, s *state, dryRun bool
 	// Strict WAL protocol: no privileged mutation before the applying phase
 	// is durably published for this exact queued request.
 	if reqPath != "" {
+		if err := prepareSafeRestore(engine, cfg, s, req, dryRun); err != nil {
+			return nil, fmt.Errorf("safe restoration intent: %w", err)
+		}
 		if err := control.MarkApplying(ctl, req); err != nil {
 			return nil, fmt.Errorf("durable command applying phase: %w", err)
 		}
@@ -350,6 +424,10 @@ func processCtl(engine *tuning.Engine, cfg map[string]any, s *state, dryRun bool
 			return nil, fmt.Errorf("apply %s did not commit", event)
 		}
 		s.Active[event] = true
+		if event == "boot" {
+			manual := false
+			s.BootOnceOwned = &manual
+		}
 		s.LastAppliedEvent = event
 		s.LastAppliedTime = now()
 		if event == "boot" && ev.Quit {
@@ -385,6 +463,9 @@ func processCtl(engine *tuning.Engine, cfg map[string]any, s *state, dryRun bool
 			}
 		}
 		delete(s.Active, event)
+		if event == "boot" {
+			s.BootOnceOwned = nil
+		}
 		// Peer effect domains remain active and are not replayed or toggled.
 		s.EffectResults[event] = tuning.MarshalResult(result)
 		s.LastAppliedEvent = event
@@ -410,11 +491,12 @@ func processCtl(engine *tuning.Engine, cfg map[string]any, s *state, dryRun bool
 		if _, err := exclusiveActiveOwner(fresh, projected); err != nil {
 			return nil, fmt.Errorf("reload ownership: %w", err)
 		}
-		oldActive := activeList(s)
 		oldCfg := cloneConfig(cfg)
 		if err := restoreActive(engine, cfg, s); err != nil {
 			return nil, fmt.Errorf("reload restore: %w", err)
 		}
+		forgetAutomaticOwnership(s)
+		oldActive := activeList(s)
 		for k := range cfg {
 			delete(cfg, k)
 		}
@@ -447,6 +529,7 @@ func processCtl(engine *tuning.Engine, cfg map[string]any, s *state, dryRun bool
 		}
 		s.LogLevel = get(cfg, "header.log_level")
 		s.ConfigSHA256 = freshSHA
+		refreshConfigConflict(s)
 		s.LastReloadTime = now()
 		s.AutoPlanner = nil
 		s.AutoBlocked = false
@@ -455,12 +538,14 @@ func processCtl(engine *tuning.Engine, cfg map[string]any, s *state, dryRun bool
 		if err := restoreActive(engine, cfg, s); err != nil {
 			return nil, err
 		}
+		forgetAutomaticOwnership(s)
 		s.Mode = "paused"
 		change = map[string]any{"type": "mode", "name": "pause", "state": "active", "timestamp": time.Now().Unix()}
 	case "safe":
 		if err := restoreActive(engine, cfg, s); err != nil {
 			return nil, err
 		}
+		forgetAutomaticOwnership(s)
 		s.Mode = "safe"
 		s.Active = map[string]bool{}
 		s.AutoOwned = map[string]bool{}
@@ -493,7 +578,18 @@ func processCtl(engine *tuning.Engine, cfg map[string]any, s *state, dryRun bool
 	}
 	clearLastError(s)
 	if err := persistRuntimeState(engine, cfg, s); err != nil {
+		s.Mode = "recovery_required"
+		uncertainCompletion = reqPath != ""
 		return nil, fmt.Errorf("persist runtime state: %w", err)
+	}
+	if reqPath != "" {
+		if err := control.MarkCommitted(ctl, req); err != nil {
+			s.Mode = "recovery_required"
+			// The result may be durable, but a failed witness publication cannot
+			// authorize a fabricated receipt. Preserve the applying evidence.
+			uncertainCompletion = true
+			return nil, fmt.Errorf("durable command completion witness: %w", err)
+		}
 	}
 	return change, nil
 }
@@ -571,6 +667,7 @@ type runtimeState struct {
 	Active         []string            `json:"active"`
 	Original       map[string]string   `json:"original"`
 	ResourceLeases map[string][]string `json:"resource_leases,omitempty"`
+	BootOnceOwned  *bool               `json:"boot_once_owned,omitempty"`
 	Automatic      []string            `json:"automatic_owned,omitempty"`
 	AutoDesired    []string            `json:"automatic_desired,omitempty"`
 	AutoObserved   map[string]any      `json:"automatic_observed,omitempty"`
@@ -596,6 +693,9 @@ func persistRuntimeState(engine *tuning.Engine, cfg map[string]any, s *state) er
 
 func persistRuntimeSnapshot(cfg map[string]any, s *state, snapshot map[string]string) error {
 	rs := runtimeState{Version: 1, Mode: s.Mode, Active: activeList(s), Original: snapshot, ResourceLeases: declaredLeases(cfg, s.Active), Automatic: autoOwnedList(s), AutoDesired: append([]string{}, s.AutoDesired...), AutoObserved: s.AutoReport, AutoPending: s.AutoPending, AutoBlocked: s.AutoBlocked}
+	if s.Active["boot"] {
+		rs.BootOnceOwned = s.BootOnceOwned
+	}
 	if len(rs.Active) == 0 && len(rs.Original) == 0 && s.Mode == "normal" && len(rs.AutoDesired) == 0 && len(rs.AutoObserved) == 0 && rs.AutoPending == nil && !rs.AutoBlocked {
 		if err := os.Remove(runtimeStatePath()); errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -626,9 +726,9 @@ func syncRuntimeDirectory() error {
 }
 
 func recoverRuntimeState(engine *tuning.Engine, cfg map[string]any, s *state, dry bool) error {
-	b, err := os.ReadFile(runtimeStatePath())
+	b, err := readPrivateJournal(runtimeStatePath(), 8<<20)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return guardBootReplay(engine, cfg, s)
 	}
 	if err != nil {
 		return err
@@ -659,12 +759,19 @@ func recoverRuntimeState(engine *tuning.Engine, cfg map[string]any, s *state, dr
 	if s.Mode == "" {
 		s.Mode = "normal"
 	}
+	if s.Mode != "normal" && s.Mode != "paused" && s.Mode != "safe" && s.Mode != "recovery_required" {
+		return errors.New("invalid persisted daemon mode")
+	}
 	for _, name := range rs.Active {
 		if !eventExists(cfg, name) {
 			return fmt.Errorf("persisted event %q is no longer configured", name)
 		}
 		s.Active[name] = true
 	}
+	if rs.BootOnceOwned != nil && !s.Active["boot"] {
+		return errors.New("orphaned boot ownership")
+	}
+	s.BootOnceOwned = rs.BootOnceOwned
 	if s.AutoOwned == nil {
 		s.AutoOwned = map[string]bool{}
 	}
@@ -706,24 +813,41 @@ func recoverRuntimeState(engine *tuning.Engine, cfg map[string]any, s *state, dr
 			return fmt.Errorf("persist recovered journal: %w", err)
 		}
 	}
+	// A force-stop is not a reversible effect and a completed command's
+	// historical acknowledgement does not authorize doing it again. Restore
+	// existing reversible ownership, then remain safe until explicit resume.
+	for _, name := range activeList(s) {
+		ev, err := tuning.Resolve(cfg, name)
+		if err != nil {
+			return err
+		}
+		if ev.HandleApps == "kill" || ev.HandleGMS == "kill" {
+			s.Mode = "recovery_required"
+			s.LastError = "non-repeatable profile requires explicit restart after daemon interruption"
+			s.LastErrorTime = now()
+			break
+		}
+	}
 	if s.Mode == "recovery_required" {
 		// Uncertain interrupted work must never reactivate by itself after
 		// a successful repair. Enter safe mode and require deliberate resume.
 		s.Mode = "safe"
 		s.Active = map[string]bool{}
 		s.AutoOwned = map[string]bool{}
+		s.BootOnceOwned = nil
 		if err := persistRuntimeState(engine, cfg, s); err != nil {
 			return fmt.Errorf("persist post-recovery safe mode: %w", err)
 		}
 	}
-	bootWasActive := s.Active["boot"]
+	// The WAL has been restored. Sensor-owned leases are observations, not
+	// durable user intentions. A restarted process must debounce fresh samples.
+	// Retain the pending receipt until the queue's terminal outcome is observed.
 	if err := guardBootReplay(engine, cfg, s); err != nil {
 		return fmt.Errorf("boot restart replay guard: %w", err)
 	}
-	if bootWasActive && !s.Active["boot"] {
-		if err := persistRuntimeState(engine, cfg, s); err != nil {
-			return fmt.Errorf("persist consumed boot-once runtime profile: %w", err)
-		}
+	forgetAutomaticOwnership(s)
+	if err := persistRuntimeState(engine, cfg, s); err != nil {
+		return fmt.Errorf("persist restart observation boundary: %w", err)
 	}
 	if s.Mode == "normal" && len(s.Active) > 0 {
 		if err := reapplyActive(engine, cfg, s, dry); err != nil {
@@ -757,8 +881,7 @@ func bridgePaths() eventbridge.Paths {
 	return p
 }
 
-func writeStatus(cfg map[string]any, s *state) error {
-	p := config.ResolvePaths()
+func statusPayload(s *state) map[string]any {
 	active := activeList(s)
 	profiles := []string{}
 	if s.Mode == "safe" {
@@ -766,12 +889,23 @@ func writeStatus(cfg map[string]any, s *state) error {
 	} else {
 		profiles = append(profiles, active...)
 	}
-	payload := map[string]any{"version": 2, "active_events": active, "active_profiles": profiles, "last_error": s.LastError, "last_error_time": s.LastErrorTime, "last_applied_event": s.LastAppliedEvent, "last_applied_time": s.LastAppliedTime, "last_reload_time": s.LastReloadTime, "config_sha256": s.ConfigSHA256, "log_level": s.LogLevel, "mode": s.Mode, "detail": map[string]any{"runtime": "go-native", "daemon": "XtremeBSd", "dry_run": dryRunState(s), "pid": os.Getpid(), "effects": s.EffectResults, "automatic": s.AutoReport, "automatic_owned": autoOwnedList(s), "automatic_desired": s.AutoDesired, "automatic_pending": s.AutoPending, "automatic_blocked": s.AutoBlocked}}
-	return atomicJSON(p.Status, payload, 0o644)
+	return map[string]any{"version": 2, "active_events": active, "active_profiles": profiles, "last_error": s.LastError, "last_error_time": s.LastErrorTime, "last_applied_event": s.LastAppliedEvent, "last_applied_time": s.LastAppliedTime, "last_reload_time": s.LastReloadTime, "config_sha256": s.ConfigSHA256, "disk_config_sha256": s.DiskConfigSHA, "config_conflict": s.ConfigConflict, "log_level": s.LogLevel, "mode": s.Mode, "detail": map[string]any{"runtime": "go-native", "daemon": "XtremeBSd", "dry_run": dryRunState(s), "pid": os.Getpid(), "effects": s.EffectResults, "automatic": s.AutoReport, "automatic_owned": autoOwnedList(s), "automatic_desired": s.AutoDesired, "automatic_pending": s.AutoPending, "automatic_blocked": s.AutoBlocked}}
 }
 
-func writeEventChanges(cfg map[string]any, s *state, change map[string]any) error {
-	paths := bridgePaths()
+func writeStatusFile(s *state) error {
+	return atomicJSON(config.ResolvePaths().Status, statusPayload(s), 0o644)
+}
+func writeStatus(cfg map[string]any, s *state) error {
+	if err := writeStatusFile(s); err != nil {
+		return err
+	}
+	if !s.BridgeEnabled {
+		return nil
+	}
+	return publishBridge(cfg, s)
+}
+
+func eventPayload(cfg map[string]any, s *state, change map[string]any) map[string]any {
 	events := eventKeys(cfg)
 	profiles := map[string]string{}
 	active := activeList(s)
@@ -788,16 +922,33 @@ func writeEventChanges(cfg map[string]any, s *state, change map[string]any) erro
 			inactive = append(inactive, e)
 		}
 	}
-	payload := map[string]any{"version": 1, "safe_mode": s.Mode == "safe", "last_change": change, "profiles": profiles, "active": active, "inactive": inactive}
-	if err := atomicJSON(paths.Event, payload, 0o600); err != nil {
+	return map[string]any{"version": 1, "safe_mode": s.Mode == "safe", "last_change": change, "profiles": profiles, "active": active, "inactive": inactive}
+}
+
+func writeEventChanges(cfg map[string]any, s *state, change map[string]any) error {
+	if change != nil {
+		if _, ok := change["event_id"]; !ok {
+			change["event_id"] = fmt.Sprintf("daemon-%d-%d", os.Getpid(), time.Now().UnixNano())
+		}
+	}
+	s.BridgeChange = change
+	if err := atomicJSON(bridgePaths().Event, eventPayload(cfg, s, change), 0o600); err != nil {
 		return err
 	}
-	if _, pubErr := eventbridge.Publish(paths, nil); pubErr != nil {
+	return publishBridge(cfg, s)
+}
+
+func publishBridge(cfg map[string]any, s *state) error {
+	refreshConfigConflict(s)
+	status := statusPayload(s)
+	status["daemon_running"] = s.BridgeLive && s.Mode != "recovery_required"
+	s.BridgePublished = time.Now()
+	if _, pubErr := eventbridge.PublishSnapshot(bridgePaths(), eventPayload(cfg, s, s.BridgeChange), status); pubErr != nil {
 		// The command may already have succeeded; do not mislabel its root
 		// outcome as a failure or replay it. Expose bridge errors in status.
 		s.LastError = "event bridge publication: " + pubErr.Error()
 		s.LastErrorTime = now()
-		if statusErr := writeStatus(cfg, s); statusErr != nil {
+		if statusErr := atomicJSON(config.ResolvePaths().Status, statusPayload(s), 0o644); statusErr != nil {
 			return errors.Join(pubErr, fmt.Errorf("persist event bridge failure: %w", statusErr))
 		}
 	}
@@ -906,4 +1057,49 @@ func finish(stdout io.Writer, opts options, ok bool, message string, code int) i
 		fmt.Fprintln(stdout, message)
 	}
 	return code
+}
+
+// Read the actual descriptor, not a path checked before open. Nonblocking open
+// prevents a substituted FIFO from hanging startup. These are private WALs,
+// not the intentionally shared status files.
+func readPrivateJournal(path string, limit int64) ([]byte, error) {
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
+			return nil, errors.New("unsafe journal symlink")
+		}
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	owner, ok := st.Sys().(*syscall.Stat_t)
+	if !ok || owner.Uid != uint32(os.Geteuid()) || owner.Nlink != 1 || !st.Mode().IsRegular() || st.Mode().Perm() != 0600 || st.Size() <= 0 || st.Size() > limit {
+		return nil, errors.New("unsafe journal type, size, ownership or permissions")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) != st.Size() {
+		return nil, errors.New("journal changed during read")
+	}
+	return raw, nil
+}
+
+// A changed on-disk configuration is not an implicitly applied profile plan.
+// Restoration commands remain available while new effects await exact reload.
+func refreshConfigConflict(s *state) bool {
+	if !s.ConfigGenerationKnown {
+		return false
+	}
+	observed, err := config.SourceDigest()
+	conflict := err != nil || observed != s.ConfigSHA256
+	changed := s.DiskConfigSHA != observed || s.ConfigConflict != conflict
+	s.DiskConfigSHA = observed
+	s.ConfigConflict = conflict
+	return changed
 }

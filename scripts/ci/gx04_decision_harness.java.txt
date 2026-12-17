@@ -48,6 +48,20 @@ public final class Gx04DecisionHarness {
         need(XbsTileCompletionPolicy.evaluate("failed",true,true,true)==XbsTileCompletionPolicy.Outcome.FAILED);
         need(XbsTileCompletionPolicy.evaluate("cancelled",true,true,true)==XbsTileCompletionPolicy.Outcome.FAILED);
         need(XbsTileCompletionPolicy.evaluate("recovery_required",true,true,true)==XbsTileCompletionPolicy.Outcome.RECOVERY_REQUIRED);
+        // The shared trust helper must not accept stale or unrelated acknowledgements.
+        String key="0123456789abcdef",other="fedcba9876543210",digest="a".repeat(64);
+        need(R11eObservationPolicy.sameEnvelope(key,5,digest,key,5,digest));
+        need(!R11eObservationPolicy.sameEnvelope(key,5,digest,key,6,digest));
+        need(!R11eObservationPolicy.sameEnvelope(key,5,digest,other,5,digest));
+        need(!R11eObservationPolicy.sameEnvelope(key,5,digest,key,5,"b".repeat(64)));
+        need(!R11eObservationPolicy.sameEnvelope(key,0,digest,key,0,digest));
+        need(R11eObservationPolicy.fresh(1_000_000,880_000));
+        need(!R11eObservationPolicy.fresh(1_000_000,879_999));
+        need(!R11eObservationPolicy.fresh(1_000_000,1_000_001));
+        need(R11eObservationPolicy.advanced(key,6,100,key,5,100));
+        need(!R11eObservationPolicy.advanced(key,5,100,key,5,100));
+        need(!R11eObservationPolicy.advanced(other,6,100,key,5,100));
+        need(!R11eObservationPolicy.advanced(key,6,99,key,5,100));
         System.out.println("GX04_NATIVE_PURE_JAVA_POLICY_PASS checks="+checks);
     }
 }

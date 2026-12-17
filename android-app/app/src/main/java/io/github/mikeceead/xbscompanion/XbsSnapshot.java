@@ -22,10 +22,20 @@ final class XbsSnapshot {
     final String rawJson;
     final String error;
     final long capturedAt;
+    final EventBridgeReport observation;
+    // Transient verified history; never persisted as an unbounded raw snapshot.
+    R11eEventHistory history;
 
     XbsSnapshot(boolean available, boolean safeMode, boolean paused, String mode,
                 List<String> active, List<String> inactive, XbsEvent lastChange,
                 String rawJson, String error, long capturedAt) {
+        this(available, safeMode, paused, mode, active, inactive, lastChange, rawJson, error, capturedAt, EventBridgeReport.unavailable());
+    }
+
+    private XbsSnapshot(boolean available, boolean safeMode, boolean paused, String mode,
+                List<String> active, List<String> inactive, XbsEvent lastChange,
+                String rawJson, String error, long capturedAt, EventBridgeReport observation) {
+        this.observation = observation == null ? EventBridgeReport.unavailable() : observation;
         this.available = available;
         this.safeMode = safeMode;
         this.paused = paused;
@@ -39,6 +49,27 @@ final class XbsSnapshot {
         this.rawJson = rawJson == null ? "{}" : rawJson;
         this.error = error == null ? "" : error;
         this.capturedAt = capturedAt;
+    }
+
+    XbsSnapshot withObservation(EventBridgeReport report) {
+        XbsSnapshot result=new XbsSnapshot(available,safeMode,paused,mode,active,inactive,lastChange,rawJson,error,capturedAt,report);
+        result.history=history;return result;
+    }
+
+    boolean daemonLive() {
+        try {
+            JSONObject status = new JSONObject(rawJson).optJSONObject("status");
+            return status != null && Boolean.TRUE.equals(status.opt("daemon_running"));
+        } catch (Exception invalid) { return false; }
+    }
+
+    boolean configConflict() {
+        try {JSONObject status=new JSONObject(rawJson).optJSONObject("status");return status!=null&&Boolean.TRUE.equals(status.opt("config_conflict"));}
+        catch(Exception invalid){return false;}
+    }
+    String configGenerationStamp() {
+        try {JSONObject s=new JSONObject(rawJson).optJSONObject("status");if(s!=null)return s.optString("config_sha256","")+":"+s.optString("disk_config_sha256","")+":"+configConflict();}
+        catch(Exception invalid){}return "";
     }
 
     static XbsSnapshot unavailable(String error) {
@@ -57,7 +88,10 @@ final class XbsSnapshot {
             LinkedHashSet<String> inactive = new LinkedHashSet<>();
             active.addAll(strings(event.optJSONArray("active")));
             inactive.addAll(strings(event.optJSONArray("inactive")));
-            active.addAll(strings(status.optJSONArray("active_profiles")));
+            // New daemon publications carry the real event roster; "safe" is a
+            // legacy display sentinel, not an active custom event.
+            if (status.has("active_events")) active.addAll(strings(status.optJSONArray("active_events")));
+            else active.addAll(strings(status.optJSONArray("active_profiles")));
             JSONObject profiles = event.optJSONObject("profiles");
             if (profiles != null) {
                 Iterator<String> names = profiles.keys();
@@ -74,7 +108,7 @@ final class XbsSnapshot {
             String mode = status.optString("mode", safe ? "safe" : "normal");
             boolean paused = "paused".equalsIgnoreCase(mode) || status.optBoolean("paused", false);
             XbsEvent change = XbsEvent.fromChange(event.optJSONObject("last_change"), false);
-            boolean available = root.optBoolean("available", true);
+            boolean available = root.optBoolean("available", true) && !Boolean.FALSE.equals(status.opt("daemon_running"));
             String error = root.optString("error", "");
             return new XbsSnapshot(available, safe, paused, mode, new ArrayList<>(active), new ArrayList<>(inactive), change,
                 root.toString(), error, System.currentTimeMillis());
@@ -95,6 +129,7 @@ final class XbsSnapshot {
         obj.put("raw", rawJson);
         obj.put("error", error);
         obj.put("captured_at", capturedAt);
+        obj.put("observation", observation.toJson());
         return obj;
     }
 
@@ -105,7 +140,8 @@ final class XbsSnapshot {
         return new XbsSnapshot(obj.optBoolean("available"), obj.optBoolean("safe_mode"),
             obj.optBoolean("paused"), obj.optString("mode"), strings(obj.optJSONArray("active")),
             strings(obj.optJSONArray("inactive")), change, obj.optString("raw", "{}"),
-            obj.optString("error"), obj.optLong("captured_at", System.currentTimeMillis()));
+            obj.optString("error"), obj.optLong("captured_at", 0L)).withObservation(
+                obj.optJSONObject("observation") == null ? EventBridgeReport.unavailable() : EventBridgeReport.fromJson(obj.optJSONObject("observation")));
     }
 
     String headline() {
@@ -139,7 +175,8 @@ final class XbsSnapshot {
     boolean equivalentState(XbsSnapshot other) {
         if (other == null) return false;
         return available == other.available && safeMode == other.safeMode && paused == other.paused
-            && mode.equals(other.mode) && active.equals(other.active) && inactive.equals(other.inactive);
+            && mode.equals(other.mode) && active.equals(other.active) && inactive.equals(other.inactive)
+            && configGenerationStamp().equals(other.configGenerationStamp());
     }
 
     private static List<String> strings(JSONArray array) {

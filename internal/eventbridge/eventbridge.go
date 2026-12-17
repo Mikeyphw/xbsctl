@@ -429,6 +429,19 @@ func KeyID(key []byte) string {
 }
 
 func Publish(paths Paths, now *int64) (map[string]any, error) {
+	return publish(paths, now, nil, nil)
+}
+
+// PublishSnapshot signs one daemon-owned observation, not a mixture of files
+// on shared storage written at different points of a transition.
+func PublishSnapshot(paths Paths, event, status map[string]any) (map[string]any, error) {
+	if event == nil || status == nil {
+		return nil, errCode("invalid_payload", "Missing daemon observation", nil)
+	}
+	return publish(paths, nil, event, status)
+}
+
+func publish(paths Paths, now *int64, event, status map[string]any) (map[string]any, error) {
 	lockPath := paths.Sequence + ".lock"
 	var result map[string]any
 	err := withPublicationLock(lockPath, func() error {
@@ -436,13 +449,15 @@ func Publish(paths Paths, now *int64) (map[string]any, error) {
 		if err != nil {
 			return err
 		}
-		event, err := jsonObject(paths.Event, map[string]any{"safe_mode": false, "last_change": nil, "profiles": map[string]any{}, "active": []any{}, "inactive": []any{}})
-		if err != nil {
-			return err
-		}
-		status, err := jsonObject(paths.Status, map[string]any{"mode": "unknown", "active_profiles": []any{}})
-		if err != nil {
-			return err
+		if event == nil {
+			event, err = jsonObject(paths.Event, map[string]any{"safe_mode": false, "last_change": nil, "profiles": map[string]any{}, "active": []any{}, "inactive": []any{}})
+			if err != nil {
+				return err
+			}
+			status, err = jsonObject(paths.Status, map[string]any{"mode": "unknown", "active_profiles": []any{}})
+			if err != nil {
+				return err
+			}
 		}
 		issued := time.Now().Unix()
 		if now != nil {
@@ -452,7 +467,12 @@ func Publish(paths Paths, now *int64) (map[string]any, error) {
 		if err != nil {
 			return err
 		}
+		history, err := nextHistory(paths, key, sequence, issued, event, status)
+		if err != nil {
+			return err
+		}
 		signed := map[string]any{
+			"history":   history,
 			"algorithm": Algorithm,
 			"format":    FormatVersion,
 			"issued_at": issued,
@@ -460,13 +480,23 @@ func Publish(paths Paths, now *int64) (map[string]any, error) {
 			"payload":   map[string]any{"event": event, "status": status},
 			"sequence":  sequence,
 		}
-		mac := hmac.New(sha256.New, key)
-		mac.Write(CanonicalJSON(signed))
-		envelope := cloneMap(signed)
-		envelope["mac"] = hex.EncodeToString(mac.Sum(nil))
-		encoded := append(CanonicalJSON(envelope), '\n')
-		if len(encoded) > MaxEnvelopeBytes {
-			return errCode("oversized", "Authenticated event envelope exceeds the size limit", nil)
+		// Retain the current snapshot even when its size leaves less room for history.
+		var envelope map[string]any
+		var encoded []byte
+		for {
+			signed["history"] = historyObject(history)
+			mac := hmac.New(sha256.New, key)
+			mac.Write(CanonicalJSON(signed))
+			envelope = cloneMap(signed)
+			envelope["mac"] = hex.EncodeToString(mac.Sum(nil))
+			encoded = append(CanonicalJSON(envelope), '\n')
+			if len(encoded) <= MaxEnvelopeBytes {
+				break
+			}
+			if len(history.Records) == 0 {
+				return errCode("oversized", "Authenticated event envelope exceeds the size limit", nil)
+			}
+			history.dropFirst()
 		}
 		if err := atomicWrite(paths.Envelope, encoded, 0o600); err != nil {
 			return err
@@ -501,6 +531,10 @@ func Verify(paths Paths) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return verifyData(key, data)
+}
+
+func verifyData(key, data []byte) (map[string]any, error) {
 	var envelope map[string]any
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		return nil, errCode("invalid_json", "Authenticated event envelope is not valid JSON", err)
@@ -553,7 +587,7 @@ func Verify(paths Paths) (map[string]any, error) {
 	if !hmac.Equal([]byte(expected), []byte(strings.ToLower(macText))) {
 		return nil, errCode("bad_mac", "Authenticated event envelope failed HMAC verification", nil)
 	}
-	return map[string]any{
+	result := map[string]any{
 		"authenticated":   true,
 		"algorithm":       Algorithm,
 		"format":          FormatVersion,
@@ -563,7 +597,14 @@ func Verify(paths Paths) (map[string]any, error) {
 		"payload":         payload,
 		"envelope_digest": sha256Hex(CanonicalJSON(envelope)),
 		"verified_at":     time.Now().Unix(),
-	}, nil
+	}
+	if raw, ok := envelope["history"]; ok {
+		if _, err := historyFrom(raw, sequence); err != nil {
+			return nil, errCode("invalid_history", "Invalid authenticated transition history", err)
+		}
+		result["history"] = raw
+	}
+	return result, nil
 }
 
 func VerificationPayload(paths Paths) map[string]any {

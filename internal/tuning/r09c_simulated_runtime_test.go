@@ -26,6 +26,16 @@ func r09cNewAndroid() *r09cAndroid {
 	}, wifi: true, gms: true, lowRAM: "false"}
 }
 func (r *r09cAndroid) Read(path string) (string, error) {
+	if path == "/proc/sys/kernel/random/boot_id" {
+		if v, ok := r.files[path]; ok {
+			return v, nil
+		}
+		return "11111111-2222-3333-4444-555555555555", nil
+	}
+	path = fixtureGovernorAlias(r.files, path)
+	if v, ok := fixtureCPURead(r.files, path, "0-1"); ok {
+		return v, nil
+	}
 	v, ok := r.files[path]
 	if !ok {
 		return "", fmt.Errorf("simulated file missing: %s", path)
@@ -33,6 +43,7 @@ func (r *r09cAndroid) Read(path string) (string, error) {
 	return v, nil
 }
 func (r *r09cAndroid) Write(path, value string) error {
+	path = fixtureGovernorAlias(r.files, path)
 	r.writes = append(r.writes, path+"="+value)
 	if r.failWrite != "" && strings.Contains(path+"="+value, r.failWrite) {
 		return errors.New("simulated sysfs write fault")
@@ -44,6 +55,9 @@ func (r *r09cAndroid) Write(path, value string) error {
 	return nil
 }
 func (r *r09cAndroid) Glob(pattern string) ([]string, error) {
+	if pattern == policyRoot+"/policy[0-9]*" {
+		return fixturePolicies(r.files), nil
+	}
 	if pattern != "/sys/devices/system/cpu/cpu[0-9]*" && pattern != "/sys/devices/system/cpu/cpu*" {
 		return nil, fmt.Errorf("unexpected glob %q", pattern)
 	}
@@ -56,6 +70,13 @@ func (r *r09cAndroid) Run(name string, args ...string) (string, error) {
 		return "", errors.New("simulated Android command fault")
 	}
 	switch call {
+	case "settings get global airplane_mode_on":
+		return "0", nil
+	case "settings get global wifi_on":
+		if r.wifi {
+			return "1", nil
+		}
+		return "0", nil
 	case "cmd wifi status":
 		if r.wifi {
 			return "Wi-Fi is enabled", nil
@@ -86,23 +107,29 @@ func (r *r09cAndroid) Run(name string, args ...string) (string, error) {
 	case "resetprop -n ro.config.low_ram false":
 		r.lowRAM = "false"
 		return "", nil
-	case "pm list packages -e com.google.android.gms":
+	case "pm list packages -e --user 0 com.google.android.gms":
 		if r.gms {
 			return "package:com.google.android.gms\n", nil
 		}
 		return "", nil
-	case "pm list packages -d com.google.android.gms":
+	case "pm list packages -d --user 0 com.google.android.gms":
 		if !r.gms {
 			return "package:com.google.android.gms\n", nil
 		}
 		return "", nil
-	case "pm disable com.google.android.gms":
+	case "dumpsys package com.google.android.gms":
+		mode := "1"
+		if !r.gms {
+			mode = "2"
+		}
+		return fixturePackage(gmsPackage, mode, false), nil
+	case "pm disable --user 0 com.google.android.gms":
 		r.gms = false
 		return "", nil
-	case "pm enable com.google.android.gms":
+	case "pm enable --user 0 com.google.android.gms":
 		r.gms = true
 		return "", nil
-	case "am force-stop com.google.android.gms":
+	case "am force-stop --user 0 com.google.android.gms":
 		return "", nil
 	}
 	return "", fmt.Errorf("unmocked Android command refused: %s", call)
@@ -192,7 +219,7 @@ func TestR09CFakeAndroidPreexistingExternalState(t *testing.T) {
 				t.Fatalf("external state changed: %s -> %s", before, got)
 			}
 			for _, cmd := range w.commands {
-				if cmd == "svc wifi enable" || cmd == "pm enable com.google.android.gms" || cmd == "dumpsys deviceidle unforce" {
+				if cmd == "svc wifi enable" || cmd == "pm enable --user 0 com.google.android.gms" || cmd == "dumpsys deviceidle unforce" {
 					t.Fatalf("restored state not owned by XBS: %q", cmd)
 				}
 			}

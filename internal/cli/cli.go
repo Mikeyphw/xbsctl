@@ -111,17 +111,14 @@ func initCommand(stdout io.Writer, g globals) int {
 	p := config.ResolvePaths()
 	created := []string{}
 	skipped := []string{}
-	if _, err := config.Load(); err != nil {
+	wasCreated, err := config.Initialize()
+	if err != nil {
 		return machine.Fail(stdout, g.jsonMode, g.quiet, "init", err.Error(), 1, nil)
 	}
-	if exists(p.Config) {
-		skipped = append(skipped, p.Config)
-	} else {
-		cfg := config.Default()
-		if _, err := config.Save(cfg); err != nil {
-			return machine.Fail(stdout, g.jsonMode, g.quiet, "init", err.Error(), 1, nil)
-		}
+	if wasCreated {
 		created = append(created, p.Config)
+	} else {
+		skipped = append(skipped, p.Config)
 	}
 	return emitOK(stdout, g, "init", map[string]any{"config_paths": []string{p.Config}, "created": created, "skipped": skipped, "updated": []string{}, "tasker_dir": "", "paths": config.PathPayload()})
 }
@@ -158,14 +155,14 @@ func configCommand(args []string, stdout io.Writer, stderr io.Writer, g globals)
 		if len(args) < 3 {
 			return usage(stderr, g, "config.set", "config set requires KEY and VALUE")
 		}
-		cfg, err := config.Load()
-		if err != nil {
-			return machine.Fail(stdout, g.jsonMode, g.quiet, "config.set", err.Error(), 1, nil)
+		expected := ""
+		if len(args) > 3 {
+			if len(args) != 5 || args[3] != "--expect-config-sha256" || len(args[4]) != 64 {
+				return usage(stderr, g, "config.set", "invalid expected configuration generation")
+			}
+			expected = args[4]
 		}
-		if err := config.SetByKey(cfg, args[1], args[2]); err != nil {
-			return machine.Fail(stdout, g.jsonMode, g.quiet, "config.set", err.Error(), 1, nil)
-		}
-		saved, err := config.Save(cfg)
+		saved, err := config.UpdateKey(args[1], args[2], expected)
 		if err != nil {
 			return machine.Fail(stdout, g.jsonMode, g.quiet, "config.set", err.Error(), 1, nil)
 		}

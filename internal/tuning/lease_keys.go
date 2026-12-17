@@ -6,9 +6,9 @@ import "strings"
 // may release it. Unknown keys are never interpreted as safe scoped writes.
 func RecoveryResource(key string) string {
 	switch {
-	case strings.HasPrefix(key, "file:/sys/devices/system/cpu/") && strings.HasSuffix(key, "/cpufreq/scaling_governor"):
+	case governorKey.MatchString(key):
 		return "cpu-governor"
-	case strings.HasPrefix(key, "file:/sys/devices/system/cpu/") && strings.HasSuffix(key, "/online"):
+	case onlineKey.MatchString(key):
 		return "cpu-online"
 	case strings.HasPrefix(key, "suspend:user0:"):
 		return "app-packages"

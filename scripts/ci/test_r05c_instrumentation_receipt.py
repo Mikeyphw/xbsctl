@@ -16,7 +16,9 @@ class Receipts(unittest.TestCase):
         suite=ET.Element('testsuite')
         for cls,count in specs.items():
             for i in range(count):
-                case=ET.SubElement(suite,'testcase',name='test'+str(i),classname='io.github.mikeceead.xbscompanion.'+cls)
+                name='taskerKeystoreContinuityDetectsReplacementWithoutExport' if cls=='R05cTaskerBoundaryInstrumentedTest' and i==4 else 'test'+str(i)
+                if cls=='R11eHistoryInstrumentedTest':name=['rapidHistoryConsumptionIsOrderedAndDuplicateSafe','interruptedDispatchNeverReplaysAndPendingResumes','disjointProfileEditsMergeButConflictsRefuse','changedHostIdentitySuppressesQueuedBroadcast'][i]
+                case=ET.SubElement(suite,'testcase',name=name,classname='io.github.mikeceead.xbscompanion.'+cls)
                 if bad==(cls,i):ET.SubElement(case,'failure',message='injected')
                 if skipped==(cls,i):ET.SubElement(case,'skipped')
         ET.ElementTree(suite).write(root/'TEST-r05c.xml')
@@ -24,7 +26,13 @@ class Receipts(unittest.TestCase):
     def test_complete_case_inventory_passes(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d);self.make(p,verify.EXPECTED_CLASSES)
-            self.assertEqual(verify.verify(p),16)
+            self.assertEqual(verify.verify(p),21)
+
+    def test_missing_named_keystore_test_rejected_even_with_correct_count(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);self.make(p,verify.EXPECTED_CLASSES)
+            f=p/'TEST-r05c.xml';f.write_text(f.read_text().replace('taskerKeystoreContinuityDetectsReplacementWithoutExport','unrelatedTest'))
+            with self.assertRaisesRegex(verify.Refused,'KEYSTORE_CONTINUITY_CASE_MISSING'):verify.verify(p)
 
     def test_missing_class_rejected(self):
         with tempfile.TemporaryDirectory() as d:

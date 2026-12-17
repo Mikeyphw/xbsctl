@@ -133,6 +133,7 @@ func automaticCycle(engine *tuning.Engine, cfg map[string]any, s *state) (bool, 
 		return false, nil
 	}
 	ctl := ctlPath(cfg)
+	retired := false
 	if s.AutoPending != nil {
 		completed, changed, pendingErr := checkAutoPending(ctl, s.AutoPending, time.Now())
 		if pendingErr != nil {
@@ -144,11 +145,15 @@ func automaticCycle(engine *tuning.Engine, cfg map[string]any, s *state) (bool, 
 			return changed, nil
 		}
 		s.AutoPending = nil
+		s.AutoPermitID = ""
+		retired = true
 	}
 	if s.AutoBlocked {
-		return false, nil
+		return retired, nil
 	}
-	enabled := autoEnabled(cfg)
+	// While the loaded and on-disk generations differ, retire owned effects
+	// but do not schedule new automatic starts from stale policy.
+	enabled := autoEnabled(cfg) && !s.ConfigConflict
 	var candidates []string
 	stable := false
 	observation := map[string]any{"enabled": enabled, "source": "disabled"}
@@ -167,12 +172,12 @@ func automaticCycle(engine *tuning.Engine, cfg map[string]any, s *state) (bool, 
 		observed, err := autoevents.Observe(engine.R)
 		if err != nil {
 			s.AutoPlanner = nil // an unknown sample cannot bridge two stable epochs
-			return autoReport(s, map[string]any{"enabled": true, "state": "unknown", "error": err.Error()}), nil
+			return autoReport(s, map[string]any{"enabled": true, "state": "unknown", "error": err.Error()}) || retired, nil
 		}
 		decision, err := s.AutoPlanner.Next(observed, time.Now())
 		if err != nil {
 			s.AutoPlanner = nil
-			return autoReport(s, map[string]any{"enabled": true, "state": "unknown", "error": err.Error()}), nil
+			return autoReport(s, map[string]any{"enabled": true, "state": "unknown", "error": err.Error()}) || retired, nil
 		}
 		stable = decision.Stable
 		if stable {
@@ -183,7 +188,7 @@ func automaticCycle(engine *tuning.Engine, cfg map[string]any, s *state) (bool, 
 		s.AutoPlanner = nil
 	}
 	if enabled && !stable {
-		return autoReport(s, observation), nil
+		return autoReport(s, observation) || retired, nil
 	}
 	selected, deferred, err := selectAutoDesired(cfg, s, candidates)
 	if err != nil {
@@ -192,7 +197,7 @@ func automaticCycle(engine *tuning.Engine, cfg map[string]any, s *state) (bool, 
 	s.AutoDesired = append([]string{}, selected...)
 	observation["desired"] = selected
 	observation["deferred"] = deferred
-	changed := autoReport(s, observation)
+	changed := autoReport(s, observation) || retired
 	wanted := map[string]bool{}
 	for _, name := range selected {
 		wanted[name] = true
@@ -205,6 +210,7 @@ func automaticCycle(engine *tuning.Engine, cfg map[string]any, s *state) (bool, 
 				return changed, err
 			}
 			s.AutoPending = &autoPending{ID: req.ID, Command: "stop", Event: name, QueuedAt: time.Now().Unix()}
+			s.AutoPermitID = req.ID
 			return true, nil
 		}
 	}
@@ -220,6 +226,7 @@ func automaticCycle(engine *tuning.Engine, cfg map[string]any, s *state) (bool, 
 				return changed, err
 			}
 			s.AutoPending = &autoPending{ID: req.ID, Command: "start", Event: name, QueuedAt: time.Now().Unix()}
+			s.AutoPermitID = req.ID
 			return true, nil
 		}
 	}
@@ -244,4 +251,66 @@ func validateAutoRequest(cfg map[string]any, s *state, req control.Request) erro
 		return errors.New("automatic stop has no owned profile")
 	}
 	return nil
+}
+
+// forgetAutomaticOwnership is called only after successful bulk restoration.
+// Pending receipts remain durable, but cannot authorize a new root effect.
+func forgetAutomaticOwnership(s *state) {
+	if s.BootOnceOwned != nil && *s.BootOnceOwned {
+		delete(s.Active, "boot")
+		s.BootOnceOwned = nil
+	}
+	for name := range s.AutoOwned {
+		delete(s.Active, name)
+	}
+	s.AutoOwned = map[string]bool{}
+	s.AutoPlanner = nil
+	s.AutoPermitID = ""
+	s.AutoDesired = nil
+	s.AutoReport = nil
+}
+
+// Revalidate the exact process-local intent immediately before MarkApplying.
+// A backlog, restart, reload, pause or sensor transition invalidates old work.
+func automaticRequestCurrent(engine *tuning.Engine, cfg map[string]any, s *state, req control.Request) bool {
+	p := s.AutoPending
+	if p == nil || s.AutoPermitID != req.ID || p.ID != req.ID || p.Command != req.Command || p.Event != req.Event || s.Mode != "normal" || s.AutoBlocked {
+		return false
+	}
+	s.AutoPermitID = "" // single use, even if a later check fails
+	at := time.Now()
+	if p.QueuedAt <= 0 || p.QueuedAt > at.Unix()+2 || at.Unix()-p.QueuedAt > int64(autoPendingWatchdog/time.Second) {
+		return false
+	}
+	if validateAutoRequest(cfg, s, req) != nil {
+		return false
+	}
+	if !autoEnabled(cfg) || s.ConfigConflict {
+		return req.Command == "stop" && s.AutoOwned[req.Event]
+	}
+	if s.AutoPlanner == nil {
+		return false
+	}
+	observed, err := autoevents.Observe(engine.R)
+	if err != nil {
+		s.AutoPlanner = nil
+		return false
+	}
+	decision, err := s.AutoPlanner.Next(observed, at)
+	if err != nil {
+		s.AutoPlanner = nil
+		return false
+	}
+	if !decision.Stable {
+		return false
+	}
+	desired, _, err := selectAutoDesired(cfg, s, decision.Events)
+	if err != nil {
+		return false
+	}
+	wanted := contains(desired, req.Event)
+	if req.Command == "start" {
+		return wanted && !s.Active[req.Event]
+	}
+	return !wanted && s.Active[req.Event] && s.AutoOwned[req.Event]
 }

@@ -4,7 +4,7 @@ import org.json.JSONObject;
 
 /** Parses only root-verified machine output; key material never enters Android. */
 final class EventBridgeEnvelope {
-    static final int MAX_MACHINE_OUTPUT_CHARS = 512_000;
+    static final int MAX_MACHINE_OUTPUT_CHARS = 2_000_000;
     final boolean authenticated;
     final String reasonCode;
     final String detail;
@@ -15,6 +15,7 @@ final class EventBridgeEnvelope {
     final String digest;
     final String snapshotJson;
     final int payloadChars;
+    R11eEventHistory history;
 
     private EventBridgeEnvelope(boolean authenticated, String reasonCode, String detail,
                                 String algorithm, String keyId, long sequence, long issuedAt,
@@ -103,8 +104,10 @@ final class EventBridgeEnvelope {
             JSONObject snapshot = new JSONObject();
             snapshot.put("available", true); snapshot.put("event", event); snapshot.put("status", status);
             String snapshotJson = snapshot.toString();
-            return new EventBridgeEnvelope(true, "", "", algorithm, keyId, sequence,
+            EventBridgeEnvelope result=new EventBridgeEnvelope(true, "", "", algorithm, keyId, sequence,
                 secondsToMillis(issuedAt), digest, snapshotJson, snapshotJson.length());
+            if(bridge.has("history")) result.history=R11eEventHistory.parse(bridge.get("history"),sequence);
+            return result;
         } catch (Exception exception) {
             return failure("invalid_machine_output", "Root verifier output could not be parsed: " + clean(exception.getMessage()));
         }

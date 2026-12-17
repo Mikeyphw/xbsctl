@@ -64,6 +64,11 @@ UI04_HF02_MERGED_HEAD = '74dfdfcc060d4677261cbc572057b173b28cdc08'
 UI04_HF02_MERGED_TREE = '6bcc90b26646aced8bf2ccba04d9db0752df3f2a'
 R11A_BRANCH = 'feature/xbs-r11a-physical-readiness-20261127'
 R11A_CHANGED_PATHS = frozenset(['docs/engineering/XBS_R11A_HOSTED_BASELINE.json', 'docs/engineering/XBS_R11A_READINESS.md', 'scripts/ci/r11a_readiness.py', 'scripts/ci/test_r11a_readiness.py', 'scripts/ci/gx06_stack_gate.py', 'scripts/ci/aggregate_integration.py', 'scripts/ci/test_aggregate_integration.py'])
+R11A_PUBLISHED_HEAD = 'd952db0962b2053c267984b699b730b3bdd0edec'
+R11A_MERGED_HEAD = '46d1db2fe3c63bb1113a39d58ff198953224e06e'
+R11A_MERGED_TREE = '2c48d3c42b2ccb21920b46f259697baeb9b8c890'
+R11B_BRANCH = 'feature/xbs-r11b-personal-recovery-20261128'
+R11B_CHANGED_PATHS = frozenset(['.github/workflows/devtool-xbs-ci.yml', '.gitignore', 'android-app/app/src/androidTest/java/io/github/mikeceead/xbscompanion/Gx03ProcessDeathInstrumentedTest.java', 'android-app/app/src/androidTest/java/io/github/mikeceead/xbscompanion/R05cTaskerBoundaryInstrumentedTest.java', 'android-app/app/src/androidTest/java/io/github/mikeceead/xbscompanion/R11eHistoryInstrumentedTest.java', 'android-app/app/src/main/java/io/github/mikeceead/xbscompanion/EventBridgeEnvelope.java', 'android-app/app/src/main/java/io/github/mikeceead/xbscompanion/EventBridgeReader.java', 'android-app/app/src/main/java/io/github/mikeceead/xbscompanion/EventMonitorService.java', 'android-app/app/src/main/java/io/github/mikeceead/xbscompanion/MainActivity.java', 'android-app/app/src/main/java/io/github/mikeceead/xbscompanion/R05aCommandPolicy.java', 'android-app/app/src/main/java/io/github/mikeceead/xbscompanion/R05aDaemonReceipt.java', 'android-app/app/src/main/java/io/github/mikeceead/xbscompanion/R11eConfigMerge.java', 'android-app/app/src/main/java/io/github/mikeceead/xbscompanion/R11eEventHistory.java', 'android-app/app/src/main/java/io/github/mikeceead/xbscompanion/R11eHistoryConsumer.java', 'android-app/app/src/main/java/io/github/mikeceead/xbscompanion/R11eObservationPolicy.java', 'android-app/app/src/main/java/io/github/mikeceead/xbscompanion/R11eStateTrust.java', 'android-app/app/src/main/java/io/github/mikeceead/xbscompanion/RootCommandRunner.java', 'android-app/app/src/main/java/io/github/mikeceead/xbscompanion/RunStore.java', 'android-app/app/src/main/java/io/github/mikeceead/xbscompanion/SecuritySealEvaluator.java', 'android-app/app/src/main/java/io/github/mikeceead/xbscompanion/TaskerAuthorization.java', 'android-app/app/src/main/java/io/github/mikeceead/xbscompanion/TaskerConditionProtocol.java', 'android-app/app/src/main/java/io/github/mikeceead/xbscompanion/TaskerConditionReceiver.java', 'android-app/app/src/main/java/io/github/mikeceead/xbscompanion/TaskerEventDispatcher.java', 'android-app/app/src/main/java/io/github/mikeceead/xbscompanion/XbsCache.java', 'android-app/app/src/main/java/io/github/mikeceead/xbscompanion/XbsConfigApi.java', 'android-app/app/src/main/java/io/github/mikeceead/xbscompanion/XbsEvent.java', 'android-app/app/src/main/java/io/github/mikeceead/xbscompanion/XbsEventEditorActivity.java', 'android-app/app/src/main/java/io/github/mikeceead/xbscompanion/XbsQuickTileService.java', 'android-app/app/src/main/java/io/github/mikeceead/xbscompanion/XbsSnapshot.java', 'android-app/app/src/main/java/io/github/mikeceead/xbscompanion/XbsStateProcessor.java', 'android-app/app/src/main/java/io/github/mikeceead/xbscompanion/XbsStateStore.java', 'android-app/app/src/main/java/io/github/mikeceead/xbscompanion/XbsTileController.java', 'android-app/app/src/main/java/io/github/mikeceead/xbscompanion/XbsTileSettingsActivity.java', 'android-app/app/src/test/java/io/github/mikeceead/xbscompanion/R05aDaemonReceiptTest.java', 'android-app/app/src/test/java/io/github/mikeceead/xbscompanion/R11eObservationPolicyTest.java', 'docs/engineering/XBS_R11B_RECOVERY.md', 'docs/engineering/XBS_R11C_DEVICE.md', 'docs/engineering/XBS_R11D_LIFECYCLE.md', 'docs/engineering/XBS_R11E_SYNCHRONIZATION.md', 'docs/engineering/XBS_R11F_REVERSIBLE_EFFECTS.md', 'docs/engineering/XBS_R11G_MAINTENANCE.md', 'internal/cli/cli.go', 'internal/config/config.go', 'internal/config/initialize.go', 'internal/config/initialize_test.go', 'internal/config/profile_generation.go', 'internal/config/profile_generation_test.go', 'internal/control/command_commit.go', 'internal/control/command_commit_test.go', 'internal/control/inbox.go', 'internal/control/lifecycle.go', 'internal/control/recovery_inspection.go', 'internal/daemon/auto_events.go', 'internal/daemon/auto_pending_watchdog.go', 'internal/daemon/boot_once.go', 'internal/daemon/daemon.go', 'internal/daemon/profile_ownership_integration_test.go', 'internal/daemon/profile_resource_lease_integration_test.go', 'internal/daemon/r01e_doze_journal_integration_test.go', 'internal/daemon/r11d_lifecycle_test.go', 'internal/daemon/r11e_bridge_test.go', 'internal/daemon/r11e_profile_generation_test.go', 'internal/daemon/safe_restore_recovery.go', 'internal/daemon/safe_restore_recovery_test.go', 'internal/daemon/supervisor.go', 'internal/daemon/supervisor_test.go', 'internal/daemon/writeahead_recovery_test.go', 'internal/eventbridge/eventbridge.go', 'internal/eventbridge/history.go', 'internal/eventbridge/history_test.go', 'internal/fsutil/noreplace.go', 'internal/tuning/cpu_topology.go', 'internal/tuning/cpu_topology_fixture_test.go', 'internal/tuning/initial_state_safety_test.go', 'internal/tuning/lease_keys.go', 'internal/tuning/persistent_effects.go', 'internal/tuning/priority_rules.go', 'internal/tuning/process_identity.go', 'internal/tuning/r09b_fault_matrix_test.go', 'internal/tuning/r09c_simulated_runtime_test.go', 'internal/tuning/r09d_crash_recovery_test.go', 'internal/tuning/r09f_adversarial_schedule_test.go', 'internal/tuning/r11f_persistent_effects_test.go', 'internal/tuning/r11f_topology_test.go', 'internal/tuning/r11f_verified_effects_test.go', 'internal/tuning/recovery_ownership_test.go', 'internal/tuning/restoration_identity_test.go', 'internal/tuning/root_integration_test.go', 'internal/tuning/state_probes.go', 'internal/tuning/tuning.go', 'internal/tuning/tuning_test.go', 'internal/tuning/verified_restore.go', 'internal/tuning/writeahead_journal_test.go', 'module/service.sh', 'scripts/ci/aggregate_integration.py', 'scripts/ci/gx04_decision_harness.java.txt', 'scripts/ci/gx06_stack_gate.py', 'scripts/ci/r05c_verify_instrumentation.py', 'scripts/ci/r11a_readiness.py', 'scripts/ci/r11b_emergency_disable.sh', 'scripts/ci/r11b_recovery.py', 'scripts/ci/r11c_companion.py', 'scripts/ci/r11c_device.py', 'scripts/ci/r11c_install.py', 'scripts/ci/r11d_lifecycle.py', 'scripts/ci/r11f_effects.py', 'scripts/ci/r11g_maintenance.py', 'scripts/ci/test_aggregate_integration.py', 'scripts/ci/test_gx04_tiles.py', 'scripts/ci/test_r05c_instrumentation_receipt.py', 'scripts/ci/test_r11a_readiness.py', 'scripts/ci/test_r11b_recovery.py', 'scripts/ci/test_r11c_device.py', 'scripts/ci/test_r11c_install.py', 'scripts/ci/test_r11d_lifecycle.py', 'scripts/ci/test_r11f_effects.py', 'scripts/ci/test_r11g_maintenance.py'])
 UI03_PUBLISHED_HEAD = '211dc3134e80a82040af3568e68ac79f2da74c1c'
 UI03_MERGED_HEAD = '634512931f41bbe4046519e147e377f993eb8521'
 UI03_MERGED_TREE = '341bea3c3905005d43c4fc45eadfb88025f19bd7'
@@ -328,6 +333,17 @@ def reviewed_stage(root: Path, *, head=None) -> str:
     try:
         head = head or git(root, 'rev-parse', 'HEAD')
         parents = git(root, 'rev-list', '--parents', '-n', '1', head).split()
+        if len(parents) in (2,3) and parents[1] == R11A_MERGED_HEAD:
+            need(git(root,'rev-list','--parents','-n','1',R11A_MERGED_HEAD).split()==
+                 [R11A_MERGED_HEAD,UI04_HF02_MERGED_HEAD,R11A_PUBLISHED_HEAD], 'R11B_PREVIOUS_MERGE_DRIFT')
+            need(reviewed_stage(root,head=R11A_MERGED_HEAD)=='R11A_MAIN','R11B_PREVIOUS_STAGE_DRIFT')
+            need(git(root,'rev-parse',R11A_MERGED_HEAD+'^{tree}')==R11A_MERGED_TREE,'R11B_PREVIOUS_TREE_DRIFT')
+            candidate=head if len(parents)==2 else parents[2]
+            need(verify_reviewed_history(root,(Segment('R11B',R11A_MERGED_HEAD,None,R11B_CHANGED_PATHS),),head=candidate)=='R11B','R11B_CANDIDATE_NOT_REVIEWED')
+            if len(parents)==3:
+                need(git(root,'rev-parse',head+'^{tree}')==git(root,'rev-parse',candidate+'^{tree}'),'R11B_MERGE_TREE_DRIFT')
+                return 'R11B_MAIN'
+            return 'R11B'
         if len(parents) in (2,3) and parents[1] == UI04_HF02_MERGED_HEAD:
             need(git(root,'rev-list','--parents','-n','1',UI04_HF02_MERGED_HEAD).split()==
                  [UI04_HF02_MERGED_HEAD,UI03_MERGED_HEAD,UI04_HF02_PUBLISHED_HEAD], 'R11A_PREVIOUS_MERGE_DRIFT')
@@ -434,12 +450,12 @@ def reviewed_stage(root: Path, *, head=None) -> str:
 
 def stage_branch(stage: str) -> str:
     return {'GX06': GX06_BRANCH, 'R08R10': R08R10_BRANCH, 'AGG': AGG_BRANCH,
-            'FIX': FIX_BRANCH, 'HF01': FIX_BRANCH, 'INT01': INT01_BRANCH, 'INT01_MAIN': 'main', 'UI01': UI01_BRANCH, 'UI01_MAIN': 'main', 'UI01_HF01': UI01_BRANCH, 'UI01_HF01_MAIN': 'main', 'UI02': UI02_BRANCH, 'UI02_MAIN': 'main', 'UI03': UI03_BRANCH, 'UI03_MAIN': 'main', 'UI04': UI04_BRANCH, 'UI04_MAIN': 'main', 'UI04_HF01': UI04_BRANCH, 'UI04_HF01_MAIN': 'main', 'UI04_HF02': UI04_BRANCH, 'UI04_HF02_MAIN': 'main', 'R11A': R11A_BRANCH, 'R11A_MAIN': 'main'}[stage]
+            'FIX': FIX_BRANCH, 'HF01': FIX_BRANCH, 'INT01': INT01_BRANCH, 'INT01_MAIN': 'main', 'UI01': UI01_BRANCH, 'UI01_MAIN': 'main', 'UI01_HF01': UI01_BRANCH, 'UI01_HF01_MAIN': 'main', 'UI02': UI02_BRANCH, 'UI02_MAIN': 'main', 'UI03': UI03_BRANCH, 'UI03_MAIN': 'main', 'UI04': UI04_BRANCH, 'UI04_MAIN': 'main', 'UI04_HF01': UI04_BRANCH, 'UI04_HF01_MAIN': 'main', 'UI04_HF02': UI04_BRANCH, 'UI04_HF02_MAIN': 'main', 'R11A': R11A_BRANCH, 'R11A_MAIN': 'main', 'R11B': R11B_BRANCH, 'R11B_MAIN': 'main'}[stage]
 
 
 def stage_base_branch(stage: str) -> str:
     return {'GX06': GX05_BRANCH, 'R08R10': GX06_BRANCH, 'AGG': R08R10_BRANCH,
-            'FIX': AGG_BRANCH, 'HF01': AGG_BRANCH, 'INT01': 'main', 'INT01_MAIN': 'main', 'UI01': 'main', 'UI01_MAIN': 'main', 'UI01_HF01': 'main', 'UI01_HF01_MAIN': 'main', 'UI02': 'main', 'UI02_MAIN': 'main', 'UI03': 'main', 'UI03_MAIN': 'main', 'UI04': 'main', 'UI04_MAIN': 'main', 'UI04_HF01': 'main', 'UI04_HF01_MAIN': 'main', 'UI04_HF02': 'main', 'UI04_HF02_MAIN': 'main', 'R11A': 'main', 'R11A_MAIN': 'main'}[stage]
+            'FIX': AGG_BRANCH, 'HF01': AGG_BRANCH, 'INT01': 'main', 'INT01_MAIN': 'main', 'UI01': 'main', 'UI01_MAIN': 'main', 'UI01_HF01': 'main', 'UI01_HF01_MAIN': 'main', 'UI02': 'main', 'UI02_MAIN': 'main', 'UI03': 'main', 'UI03_MAIN': 'main', 'UI04': 'main', 'UI04_MAIN': 'main', 'UI04_HF01': 'main', 'UI04_HF01_MAIN': 'main', 'UI04_HF02': 'main', 'UI04_HF02_MAIN': 'main', 'R11A': 'main', 'R11A_MAIN': 'main', 'R11B': 'main', 'R11B_MAIN': 'main'}[stage]
 
 
 def hosted_branch(env):
@@ -458,13 +474,13 @@ def validate_hosted_context(root, env, *, stage=None, head=None):
     event = env.get('GITHUB_EVENT_NAME')
     need(env.get('XBS_EXPECTED_HEAD_SHA') == head, 'GX06_HOSTED_SOURCE_SHA_DRIFT')
     need(hosted_branch(env) == stage_branch(stage), 'GX06_HOSTED_BRANCH_DRIFT')
-    if stage in ('INT01_MAIN','UI01_MAIN','UI01_HF01_MAIN','UI02_MAIN','UI03_MAIN','UI04_MAIN','UI04_HF01_MAIN','UI04_HF02_MAIN','R11A_MAIN'):
+    if stage in ('INT01_MAIN','UI01_MAIN','UI01_HF01_MAIN','UI02_MAIN','UI03_MAIN','UI04_MAIN','UI04_HF01_MAIN','UI04_HF02_MAIN','R11A_MAIN','R11B_MAIN'):
         need(event in ('push', 'workflow_dispatch') and env.get('GITHUB_SHA') == head
              and not env.get('GITHUB_HEAD_REF') and not env.get('GITHUB_BASE_REF'),
              'INT01_MAIN_EVENT_REFUSED')
     else:
         need(event == 'pull_request', 'GX06_HOSTED_PR_SOURCE_IDENTITY_REFUSED')
-        if stage in ('INT01','UI01','UI01_HF01','UI02','UI03','UI04','UI04_HF01','UI04_HF02','R11A'):
+        if stage in ('INT01','UI01','UI01_HF01','UI02','UI03','UI04','UI04_HF01','UI04_HF02','R11A','R11B'):
             need(env.get('GITHUB_BASE_REF') == 'main', 'INT01_PR_BASE_DRIFT')
     run, attempt = env.get('GITHUB_RUN_ID', ''), env.get('GITHUB_RUN_ATTEMPT', '')
     need(run.isdigit() and int(run)>0 and attempt.isdigit() and int(attempt)>0,
@@ -570,7 +586,7 @@ def audit_local(root: Path, *, env: dict|None=None):
             else git(root,'symbolic-ref','--short','HEAD'))
     stage=reviewed_stage(root)
     need(branch==stage_branch(stage),'GX06_UNREVIEWED_BRANCH')
-    aggregate=stage in ('AGG','FIX','HF01','INT01','INT01_MAIN','UI01','UI01_MAIN','UI01_HF01','UI01_HF01_MAIN','UI02','UI02_MAIN','UI03','UI03_MAIN','UI04','UI04_MAIN','UI04_HF01','UI04_HF01_MAIN','UI04_HF02','UI04_HF02_MAIN','R11A','R11A_MAIN')
+    aggregate=stage in ('AGG','FIX','HF01','INT01','INT01_MAIN','UI01','UI01_MAIN','UI01_HF01','UI01_HF01_MAIN','UI02','UI02_MAIN','UI03','UI03_MAIN','UI04','UI04_MAIN','UI04_HF01','UI04_HF01_MAIN','UI04_HF02','UI04_HF02_MAIN','R11A','R11A_MAIN','R11B','R11B_MAIN')
     continuation=stage!='GX06'
     need(git(root,'rev-parse',GX05_HEAD+'^{tree}')==GX05_TREE,'GX06_GX05_TREE_DRIFT')
     need(not git(root,'status','--porcelain','--untracked-files=all'),
@@ -603,23 +619,23 @@ def audit_local(root: Path, *, env: dict|None=None):
     if env.get('GITHUB_ACTIONS')=='true':
         run,attempt=validate_hosted_context(root,env,stage=stage,head=head)
     else: run=attempt=''
-    if stage in ('INT01','INT01_MAIN','UI01','UI01_MAIN','UI01_HF01','UI01_HF01_MAIN','UI02','UI02_MAIN','UI03','UI03_MAIN','UI04','UI04_MAIN','UI04_HF01','UI04_HF01_MAIN','UI04_HF02','UI04_HF02_MAIN','R11A','R11A_MAIN'):
+    if stage in ('INT01','INT01_MAIN','UI01','UI01_MAIN','UI01_HF01','UI01_HF01_MAIN','UI02','UI02_MAIN','UI03','UI03_MAIN','UI04','UI04_MAIN','UI04_HF01','UI04_HF01_MAIN','UI04_HF02','UI04_HF02_MAIN','R11A','R11A_MAIN','R11B','R11B_MAIN'):
         from aggregate_handback import validate_documents
         validate_documents(root)
-    if stage in ('UI01','UI01_MAIN','UI01_HF01','UI01_HF01_MAIN','UI02','UI02_MAIN','UI03','UI03_MAIN','UI04','UI04_MAIN','UI04_HF01','UI04_HF01_MAIN','UI04_HF02','UI04_HF02_MAIN','R11A','R11A_MAIN'):
+    if stage in ('UI01','UI01_MAIN','UI01_HF01','UI01_HF01_MAIN','UI02','UI02_MAIN','UI03','UI03_MAIN','UI04','UI04_MAIN','UI04_HF01','UI04_HF01_MAIN','UI04_HF02','UI04_HF02_MAIN','R11A','R11A_MAIN','R11B','R11B_MAIN'):
         from gx10_presentation import validate_presentation_source, validate_handoff
         validate_presentation_source(root)
         validate_handoff(root)
-        if stage in ('UI01_HF01','UI01_HF01_MAIN','UI02','UI02_MAIN','UI03','UI03_MAIN','UI04','UI04_MAIN','UI04_HF01','UI04_HF01_MAIN','UI04_HF02','UI04_HF02_MAIN','R11A','R11A_MAIN'):
+        if stage in ('UI01_HF01','UI01_HF01_MAIN','UI02','UI02_MAIN','UI03','UI03_MAIN','UI04','UI04_MAIN','UI04_HF01','UI04_HF01_MAIN','UI04_HF02','UI04_HF02_MAIN','R11A','R11A_MAIN','R11B','R11B_MAIN'):
             from gx10_presentation import validate_layout_repair
             validate_layout_repair(root)
-    if stage in ('UI02','UI02_MAIN','UI03','UI03_MAIN','UI04','UI04_MAIN','UI04_HF01','UI04_HF01_MAIN','UI04_HF02','UI04_HF02_MAIN','R11A','R11A_MAIN'):
+    if stage in ('UI02','UI02_MAIN','UI03','UI03_MAIN','UI04','UI04_MAIN','UI04_HF01','UI04_HF01_MAIN','UI04_HF02','UI04_HF02_MAIN','R11A','R11A_MAIN','R11B','R11B_MAIN'):
         from gx10_editor import validate_editor_source,validate_handoff as validate_editor_handoff
         validate_editor_source(root);validate_editor_handoff(root)
-    if stage in ('UI03','UI03_MAIN','UI04','UI04_MAIN','UI04_HF01','UI04_HF01_MAIN','UI04_HF02','UI04_HF02_MAIN','R11A','R11A_MAIN'):
+    if stage in ('UI03','UI03_MAIN','UI04','UI04_MAIN','UI04_HF01','UI04_HF01_MAIN','UI04_HF02','UI04_HF02_MAIN','R11A','R11A_MAIN','R11B','R11B_MAIN'):
         from gx10_transaction import validate_transaction_source
         validate_transaction_source(root)
-    if stage in ('R11A','R11A_MAIN'):
+    if stage in ('R11A','R11A_MAIN','R11B','R11B_MAIN'):
         from r11a_readiness import audit_baseline
         audit_baseline(root)
     out=dict(original, schema='xbs-gx06-local-audit/v1', source_sha=head,
@@ -628,7 +644,7 @@ def audit_local(root: Path, *, env: dict|None=None):
              inspected_prs=[p['pr'] for p in stack],
              prior_hosted_status='HISTORICAL_RUN_IDS_SOURCE_BOUND_LIVE_RECHECK_REQUIRED',
              gx06_hosted_status='CURRENT_WORKFLOW_TESTS_MUST_PASS',
-             main_merge_status=('EXACT_MAIN_MERGE_OBSERVED' if stage in ('INT01_MAIN','UI01_MAIN','UI01_HF01_MAIN','UI02_MAIN','UI03_MAIN','UI04_MAIN','UI04_HF01_MAIN','UI04_HF02_MAIN','R11A_MAIN') else 'NOT_MERGED'),
+             main_merge_status=('EXACT_MAIN_MERGE_OBSERVED' if stage in ('INT01_MAIN','UI01_MAIN','UI01_HF01_MAIN','UI02_MAIN','UI03_MAIN','UI04_MAIN','UI04_HF01_MAIN','UI04_HF02_MAIN','R11A_MAIN','R11B_MAIN') else 'NOT_MERGED'),
              physical_qualified=False, release_qualified=False,
              automatic_merge=False)
     return out

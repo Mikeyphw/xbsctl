@@ -302,7 +302,7 @@ class LiveProviderTests(unittest.TestCase):
         self.prefix = prefix
 
     def verify(self):
-        with patch.object(q, 'verified_local_source', return_value=self.tree):
+        with patch.object(q, 'verified_local_source', return_value=(self.tree,'feature/xbs-r11a-physical-readiness-20261127')):
             return q.live_metadata(ROOT, self.head, self.ids, get=lambda p: copy.deepcopy(self.responses[p]))
 
     def test_current_three_runs_and_seven_artifacts(self):
@@ -315,7 +315,7 @@ class LiveProviderTests(unittest.TestCase):
         row = self.responses[self.prefix + '/actions/runs/101']
         before = copy.deepcopy(row)
         for k, v in [('head_sha', '0' * 40), ('event', 'push'), ('conclusion', 'failure'), ('status', 'in_progress'),
-                     ('head_repository', {'id': 1}), ('workflow_id', 123), ('run_attempt', True)]:
+                     ('head_repository', {'id': 1}), ('workflow_id', 123), ('run_attempt', True), ('head_branch','feature/xbs-r11b-personal-recovery-20261128')]:
             with self.subTest(key=k):
                 row.clear(); row.update(before); row[k] = v
                 with self.assertRaises(q.Refused):

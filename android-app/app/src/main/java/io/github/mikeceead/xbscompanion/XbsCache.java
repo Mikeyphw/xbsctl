@@ -34,6 +34,12 @@ final class XbsCache {
         editor.apply();
     }
 
+    static void invalidatePrefix(Context context,String prefix) {
+        SharedPreferences p=prefs(context);SharedPreferences.Editor e=p.edit();
+        for(String k:p.getAll().keySet())if(k.startsWith(prefix))e.remove(k);
+        e.apply();
+    }
+
     static void clear(Context context) { prefs(context).edit().clear().apply(); }
 
     private static SharedPreferences prefs(Context context) {

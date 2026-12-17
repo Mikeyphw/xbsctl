@@ -109,7 +109,7 @@ func TestRootIntegrationEffectFamilies(t *testing.T) {
 		}
 		allow := filepath.Join(dir, "apps.allow")
 		deny := filepath.Join(dir, "apps.deny")
-		out, err := r.Run("pm", "list", "packages", "-3")
+		out, err := r.Run("pm", "list", "packages", "-3", "--user", "0")
 		if err != nil {
 			t.Fatal(err)
 		}

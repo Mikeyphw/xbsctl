@@ -38,7 +38,7 @@ final class R05aDaemonReceipt {
             if (observed==null || !observed.optBoolean("available",false))return new R05aDaemonReceipt(State.RECOVERY_REQUIRED,id,"observation_unavailable");
             String event=obj.optString("event", "");
             if("start".equals(action)||"stop".equals(action)) {
-                if(event.isEmpty())return new R05aDaemonReceipt(State.RECOVERY_REQUIRED,id,"missing_event");
+                if(event.isEmpty() || !event.equals(R05aCommandPolicy.expectedEvent(command)))return new R05aDaemonReceipt(State.RECOVERY_REQUIRED,id,"event_mismatch");
                 JSONArray active=observed.optJSONArray("active_events");
                 if(active==null)return new R05aDaemonReceipt(State.RECOVERY_REQUIRED,id,"missing_active_events");
                 boolean present=false;

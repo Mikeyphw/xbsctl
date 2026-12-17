@@ -30,6 +30,12 @@ func (r *suspensionAuditRunner) Run(name string, args ...string) (string, error)
 		r.calls = append(r.calls, call)
 		return "", errors.New("injected operation failure")
 	}
+	if call == "pm suspend --user 0 app.one" {
+		r.packageState["app.one"] = strings.ReplaceAll(r.packageState["app.one"], "suspended=false", "suspended=true") + "      suspendingPackage=<0>root dialogInfo=null\n"
+	}
+	if call == "pm unsuspend --user 0 app.one" {
+		r.packageState["app.one"] = strings.ReplaceAll(strings.ReplaceAll(r.packageState["app.one"], "suspended=true", "suspended=false"), "      suspendingPackage=<0>root dialogInfo=null\n", "")
+	}
 	return r.fakeRunner.Run(name, args...)
 }
 
@@ -53,6 +59,12 @@ func suspensionEvent(t *testing.T) Event {
 }
 
 func sourceRunner(state string) *suspensionAuditRunner {
+	// Preserve malformed user-state fixtures; supply the surrounding package generation.
+	if strings.HasPrefix(state, "User 0: suspended=") {
+		state = strings.Replace(state, "User 0: suspended=", "User 0: installed=true suspended=", 1)
+	}
+	state = strings.ReplaceAll(state, "\nUser 0:", "\n    User 0:")
+	state = strings.TrimSuffix(fixturePackage("app.one", "0", false), "    User 0: installed=true suspended=false enabled=0\n") + "    " + state + " enabled=0\n"
 	return &suspensionAuditRunner{
 		fakeRunner:   &fakeRunner{files: map[string]string{}},
 		packageState: map[string]string{"app.one": state},
@@ -95,7 +107,7 @@ func TestOwnedSuspensionRestoresExactPackageAfterListChanges(t *testing.T) {
 	if err != nil || !result.Applied {
 		t.Fatalf("apply: %+v %v", result, err)
 	}
-	if engine.Snapshot()["suspend:user0:app.one"] != "false" {
+	if !strings.HasPrefix(engine.Snapshot()["suspend:user0:app.one"], "v1:false:true:") {
 		t.Fatalf("missing exact original state: %v", engine.Snapshot())
 	}
 	if err := os.WriteFile(ev.Allowlist, []byte("app.one\n"), 0600); err != nil {
@@ -142,7 +154,7 @@ func TestRollbackFailureKeepsOwnedSuspensionForRetry(t *testing.T) {
 	if err == nil || result.Applied || !strings.Contains(err.Error(), "rollback incomplete") {
 		t.Fatalf("rollback failure hidden: %+v %v", result, err)
 	}
-	if engine.Snapshot()["suspend:user0:app.one"] != "false" {
+	if !strings.HasPrefix(engine.Snapshot()["suspend:user0:app.one"], "v1:false:true:") {
 		t.Fatalf("lost unresolved package journal: %v", engine.Snapshot())
 	}
 	r.failUnsuspend = false
@@ -168,7 +180,7 @@ func TestCPUUndoFailureKeepsOriginalValue(t *testing.T) {
 	if err == nil || result.Applied || !strings.Contains(err.Error(), "rollback incomplete") {
 		t.Fatalf("failed CPU undo hidden: %+v %v", result, err)
 	}
-	if engine.Snapshot()["file:"+path] != "schedutil" {
+	if recordOld("file:"+path, engine.Snapshot()["file:"+path]) != "schedutil" {
 		t.Fatalf("lost original governor: %v", engine.Snapshot())
 	}
 	r.failCpuRestore = false

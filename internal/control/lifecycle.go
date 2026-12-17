@@ -147,8 +147,8 @@ func CompleteUnknownRequest(ctl string, r Request) error {
 	if err != nil {
 		return err
 	}
-	tmp := filepath.Join(dir, "."+r.ID+".tmp")
-	if err = writeNewFile(tmp, append(b, '\n')); err != nil {
+	tmp, err := writeReceiptTemp(dir, r.ID, append(b, '\n'))
+	if err != nil {
 		return err
 	}
 	if err = publishNewFile(tmp, filepath.Join(dir, r.ID+".json")); err != nil {
@@ -166,6 +166,9 @@ func CompleteUnknownRequest(ctl string, r Request) error {
 // and never removes the .work evidence. The daemon must call this BEFORE
 // recoverRuntimeState can reapply formerly active profiles.
 func PendingUnknown(ctl string) ([]string, error) {
+	if err := reconcileCommittedCommands(ctl); err != nil {
+		return nil, err
+	}
 	dir := ctl + ".d"
 	if err := privateSpoolDir(dir, false); errors.Is(err, os.ErrNotExist) {
 		return persistUnknownEvidence(ctl)
@@ -235,4 +238,27 @@ func PendingUnknown(ctl string) ([]string, error) {
 	}
 	sort.Strings(unknown)
 	return unknown, nil
+}
+
+// ErrAutomaticSuperseded is a definite pre-apply refusal, never an applied
+// receipt. Only the daemon's pre-execution observation gate emits it.
+var ErrAutomaticSuperseded = errors.New("automatic intent superseded before privileged execution")
+
+// AutomaticNotExecuted verifies the immutable failure and absence of an
+// applying phase. Do not classify other failures or unknowns as cancellations.
+func AutomaticNotExecuted(ctl, id, command, event string) (bool, error) {
+	a, present, err := strictAck(ctl, id)
+	if err != nil || !present || a.State != "failed" {
+		return false, err
+	}
+	if a.Error != ErrAutomaticSuperseded.Error() && a.Error != fmt.Sprintf("interrupted command %s before privileged execution; not replayed", id) {
+		return false, nil
+	}
+	r := Request{ID: id, Command: command, Event: event, Origin: "automatic"}
+	claimed, err := readPhase(ctl, r, "claimed")
+	if err != nil || !claimed {
+		return false, err
+	}
+	applying, err := readPhase(ctl, r, "applying")
+	return !applying && err == nil, err
 }

@@ -15,7 +15,7 @@ func TestInitialStateProbeFailuresRefuseToMutate(t *testing.T) {
 		configure                               func(*Event)
 	}{
 		{"wifi_status_failed", "cmd wifi status", "svc wifi disable", func(ev *Event) { ev.KillWiFi = true }},
-		{"gms_status_failed", "pm list packages -d com.google.android.gms", "pm disable com.google.android.gms", func(ev *Event) { ev.HandleGMS = "kill" }},
+		{"gms_status_failed", "pm list packages -d --user 0 com.google.android.gms", "pm disable --user 0 com.google.android.gms", func(ev *Event) { ev.HandleGMS = "kill" }},
 		{"low_ram_status_failed", "getprop ro.config.low_ram", "resetprop -n ro.config.low_ram true", func(ev *Event) { ev.LowRAM = true }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -78,8 +78,8 @@ func TestUnknownOriginalStatesRefuseMutations(t *testing.T) {
 func TestPreDisabledGmsIsNeverReenabled(t *testing.T) {
 	fake := &fakeRunner{files: map[string]string{}}
 	r := &probeOverrideRunner{fakeRunner: fake, probes: map[string]string{
-		"pm list packages -d com.google.android.gms": "package:com.google.android.gms\n",
-		"pm list packages -e com.google.android.gms": "",
+		"pm list packages -d --user 0 com.google.android.gms": "package:com.google.android.gms\n",
+		"pm list packages -e --user 0 com.google.android.gms": "",
 	}}
 	ev := safeEvent()
 	ev.HandleGMS = "kill"
@@ -93,7 +93,7 @@ func TestPreDisabledGmsIsNeverReenabled(t *testing.T) {
 		t.Fatalf("restore failed: %#v %v", result, err)
 	}
 	for _, call := range fake.calls {
-		if call == "pm enable com.google.android.gms" {
+		if call == "pm enable --user 0 com.google.android.gms" {
 			t.Fatalf("re-enabled GMS originally disabled: %v", fake.calls)
 		}
 	}
@@ -102,8 +102,8 @@ func TestPreDisabledGmsIsNeverReenabled(t *testing.T) {
 func TestPreDisabledGmsIsNotEnabledDuringRollback(t *testing.T) {
 	fake := &fakeRunner{files: map[string]string{}, fail: "svc wifi disable"}
 	r := &probeOverrideRunner{fakeRunner: fake, probes: map[string]string{
-		"pm list packages -d com.google.android.gms": "package:com.google.android.gms\n",
-		"pm list packages -e com.google.android.gms": "",
+		"pm list packages -d --user 0 com.google.android.gms": "package:com.google.android.gms\n",
+		"pm list packages -e --user 0 com.google.android.gms": "",
 	}}
 	ev := safeEvent()
 	ev.HandleGMS = "kill"
@@ -113,7 +113,7 @@ func TestPreDisabledGmsIsNotEnabledDuringRollback(t *testing.T) {
 		t.Fatalf("expected Wi-Fi mutation failure: %#v %v", result, err)
 	}
 	for _, call := range fake.calls {
-		if call == "pm enable com.google.android.gms" {
+		if call == "pm enable --user 0 com.google.android.gms" {
 			t.Fatalf("rollback enabled originally disabled GMS: %v", fake.calls)
 		}
 	}

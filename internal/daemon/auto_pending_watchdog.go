@@ -35,7 +35,14 @@ func checkAutoPending(ctl string, p *autoPending, at time.Time) (done, changed b
 	switch d.State {
 	case "applied":
 		return true, true, nil
-	case "failed", "unknown":
+	case "failed":
+		if cancelled, e := control.AutomaticNotExecuted(ctl, p.ID, p.Command, p.Event); e != nil {
+			return false, true, e
+		} else if cancelled {
+			return true, true, nil
+		}
+		fallthrough
+	case "unknown":
 		return false, true, fmt.Errorf("automatic %s %s receipt is %s; reconciliation required", p.Command, p.Event, d.State)
 	case "queued", "claimed":
 		if d.Origin != "automatic" || d.Command != p.Command || d.Event != p.Event {

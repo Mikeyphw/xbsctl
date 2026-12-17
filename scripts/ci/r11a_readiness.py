@@ -247,17 +247,20 @@ def candidate_from_archives(baseline, module, api36, debug, *, verify_tools=None
 
 
 
-def verify_candidate_tools(root, module, app, test, debug, hosted_signer):
+def verify_candidate_tools(root, module, app, test, debug, hosted_signer, *, apk_tools=None):
     """Run only local artifact validators on private copies of already hashed bytes."""
     import subprocess
     import tempfile
     from gx06_stack_gate import git, reviewed_stage
     root = Path(root).resolve(strict=True)
-    need(not git(root, 'status', '--porcelain', '--untracked-files=all') and reviewed_stage(root) in ('R11A', 'R11A_MAIN'), 'UNREVIEWED_VALIDATOR_SOURCE')
-    sdk = os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT')
-    need(bool(sdk), 'ANDROID_ARTIFACT_TOOLS_UNAVAILABLE')
-    tools = Path(sdk) / 'build-tools' / '36.0.0'
-    signer, aapt = tools / 'apksigner', tools / 'aapt'
+    need(not git(root, 'status', '--porcelain', '--untracked-files=all') and reviewed_stage(root) in ('R11A', 'R11A_MAIN','R11B','R11B_MAIN'), 'UNREVIEWED_VALIDATOR_SOURCE')
+    if apk_tools is None:
+        sdk = os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT')
+        need(bool(sdk), 'ANDROID_ARTIFACT_TOOLS_UNAVAILABLE')
+        tools = Path(sdk) / 'build-tools' / '36.0.0'
+        signer, aapt = tools / 'apksigner', tools / 'aapt'
+    else:
+        signer, aapt = (Path(x).resolve(strict=True) for x in apk_tools)
     need(signer.is_file() and aapt.is_file(), 'ANDROID_ARTIFACT_TOOLS_UNAVAILABLE')
 
     def run(argv):
@@ -295,12 +298,12 @@ INVENTORY_KEYS = {'schema', 'source_sha', 'source_tree', 'api', 'abi', 'is_emula
                   'installed_companion_sha256', 'installed_companion_signer_sha256', 'state_snapshot_sha256'}
 
 
-def validate_inventory(info, candidate):
+def validate_inventory(info, candidate, *, allow_personal=False):
     need(type(info) is dict and set(info) == INVENTORY_KEYS and info['schema'] == 'xbs-r11a-inventory/v1', 'INVENTORY_SCHEMA_DRIFT')
     need(info['source_sha'] == candidate['source_sha'] and info['source_tree'] == candidate['source_tree'], 'INVENTORY_SOURCE_DRIFT')
     need(type(info['api']) is int and info['api'] == 36 and info['abi'] == 'arm64-v8a' and info['is_emulator'] is False,
          'PHYSICAL_API36_ARM64_REQUIRED')
-    need(info['device_is_disposable'] is True and info['read_only_consent'] is True, 'DISPOSABLE_READ_ONLY_CONSENT_REQUIRED')
+    need((info['device_is_disposable'] is True or allow_personal and info['device_is_disposable'] is False) and info['read_only_consent'] is True, 'DISPOSABLE_READ_ONLY_CONSENT_REQUIRED')
     need(info['manager'] in ('kernelsu', 'magisk') and isinstance(info['manager_package'], str) and PACKAGE.fullmatch(info['manager_package']) and
          isinstance(info['manager_version'], str) and VERSION.fullmatch(info['manager_version']), 'MANAGER_IDENTITY_INVALID')
     need(candidate.get('local_native_and_apk_tools_verified') is True and hash_value(candidate.get('debug_signer_sha256')),
@@ -394,13 +397,14 @@ def provider_get(path):
 
 
 def verified_local_source(root, source):
-    from gx06_stack_gate import reviewed_stage, git
+    from gx06_stack_gate import reviewed_stage, git, stage_branch
     need(isinstance(source, str) and re.fullmatch('[0-9a-f]{40}', source), 'CANDIDATE_SOURCE_INVALID')
     need(not git(root, 'status', '--porcelain', '--untracked-files=all'), 'DIRTY_SOURCE')
-    need(reviewed_stage(root, head=source) == 'R11A' and reviewed_stage(root) in ('R11A', 'R11A_MAIN'), 'UNREVIEWED_R11A_SOURCE')
+    stage = reviewed_stage(root, head=source)
+    need(stage in ('R11A','R11B') and reviewed_stage(root) in (stage, stage+'_MAIN'), 'UNREVIEWED_R11A_SOURCE')
     tree = git(root, 'rev-parse', source + '^{tree}')
     need(tree == git(root, 'rev-parse', 'HEAD^{tree}'), 'CANDIDATE_CHECKOUT_TREE_DRIFT')
-    return tree
+    return tree, stage_branch(stage)
 
 
 def live_metadata(root, source, run_ids, *, get=provider_get):
@@ -409,7 +413,7 @@ def live_metadata(root, source, run_ids, *, get=provider_get):
     The provider GET is the authority. An offline user-supplied JSON manifest
     cannot promote a fresh candidate. Do not reuse historical metadata here.
     """
-    tree = verified_local_source(root, source)
+    tree, expected_branch = verified_local_source(root, source)
     need(len(run_ids) == len(set(run_ids)) == 3 and all(type(x) is int and x > 0 for x in run_ids), 'THREE_DISTINCT_RUN_IDS_REQUIRED')
     prefix = '/repos/' + REPO
     commit = get(prefix + '/git/commits/' + source)
@@ -423,7 +427,7 @@ def live_metadata(root, source, run_ids, *, get=provider_get):
         need(run['id'] == run_id and run['head_sha'] == source and run['event'] == 'pull_request' and
              run['status'] == 'completed' and run['conclusion'] == 'success' and
              run['repository']['id'] == 1422199806 and run['head_repository']['id'] == 1422199806 and
-             run['head_branch'] == 'feature/xbs-r11a-physical-readiness-20261127' and
+             run['head_branch'] == expected_branch and
              wf in WORKFLOWS and wf not in workflows and type(attempt) is int and attempt > 0, 'REQUIRED_RUN_IDENTITY_OR_STATUS_DRIFT')
         workflows.add(wf)
         jobs = get(prefix + f'/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100')
@@ -466,9 +470,16 @@ def main():
     parser.add_argument('--verify-local-tools', action='store_true', help='Run local R04 verifier and APK identity/signature checks; no device or Gradle')
     parser.add_argument('--inventory', type=Path)
     parser.add_argument('--plan-case', choices=tuple(CASES))
+    parser.add_argument('--personal-recovery', type=Path, help='R11B private recovery vault')
+    parser.add_argument('--backup-sha256')
+    parser.add_argument('--approve-case')
+    parser.add_argument('--independent-recovery-confirmed', action='store_true', help='Operator confirms independent recovery is accessible; not authenticated evidence')
+    parser.add_argument('--effect-family', choices=('owned-process','owned-doze','read-only'))
     args = parser.parse_args()
     try:
         baseline = audit_baseline(args.repo)
+        need(not args.personal_recovery or args.inventory and args.plan_case and args.backup_sha256, 'PERSONAL_RECOVERY_PLAN_INPUTS_REQUIRED')
+        need(args.personal_recovery or not (args.backup_sha256 or args.approve_case or args.independent_recovery_confirmed or args.effect_family), 'PERSONAL_RECOVERY_VAULT_REQUIRED')
         need(bool(args.candidate_source) == bool(args.run), 'FRESH_SOURCE_AND_RUN_IDS_REQUIRED_TOGETHER')
         if args.candidate_source:
             baseline = live_metadata(args.repo, args.candidate_source, args.run)
@@ -480,11 +491,17 @@ def main():
             candidate = candidate_from_archives(baseline, *supplied, verify_tools=(lambda *payloads: verify_candidate_tools(args.repo, *payloads)) if args.verify_local_tools else None)
             result.update(artifact_bytes_verified=True, candidate=candidate)
             if args.inventory:
-                inventory = validate_inventory(decode_json(regular_bytes(args.inventory, 8192)), candidate)
+                info = decode_json(regular_bytes(args.inventory, 8192))
+                personal = args.personal_recovery is not None
+                inventory = validate_inventory(info, candidate, allow_personal=personal)
                 result['inventory'] = inventory
                 if args.plan_case:
                     need(candidate['scope'] == 'LIVE_PROVIDER_BYTES_ONLY' or args.plan_case == 'RD-001', 'FRESH_PROVIDER_EVIDENCE_REQUIRED_FOR_EFFECT_PLAN')
-                    result['plan'] = plan_case(args.plan_case, inventory)
+                    if personal:
+                        from r11b_recovery import eligibility
+                        result['plan'] = eligibility(info,candidate,args.plan_case,args.personal_recovery,args.backup_sha256,args.approve_case,independent_recovery=args.independent_recovery_confirmed,effect_family=args.effect_family)
+                    else:
+                        result['plan'] = plan_case(args.plan_case, inventory)
             else:
                 need(not args.plan_case, 'INVENTORY_REQUIRED_FOR_PLAN')
         else:

@@ -23,7 +23,7 @@ public final class Gx03ProcessDeathInstrumentedTest {
         XbsStateStore.save(app,XbsSnapshot.unavailable("Hosted rootless fixture"),(XbsEvent)null);
         EventBridgeStore.save(app,EventBridgeReport.unavailable());
     }
-    @Test public void stageAWriteDurablePendingOwnership() {
+    @Test public void stageAWriteDurablePendingOwnership() throws Exception {
         Context app=ApplicationProvider.getApplicationContext();
         PendingCommandStore.clearForTest(app);
         resetTiles(app);
@@ -48,9 +48,12 @@ public final class Gx03ProcessDeathInstrumentedTest {
         assertTrue(pending.valid);
         assertTrue(pending.owned);
         assertFalse(pending.tasker);
+        assertTrue(prefs.edit().putBoolean("tasker_before",AppSettings.taskerEventsEnabled(app)).commit());
+        AppSettings.setTaskerEventsEnabled(app,true);
+        R11eHistoryInstrumentedTest.seedInterruptedDispatch(app);
     }
 
-    @Test public void stageBInspectRecoveryAfterExternalForceStop() {
+    @Test public void stageBInspectRecoveryAfterExternalForceStop() throws Exception {
         Context app=ApplicationProvider.getApplicationContext();
         SharedPreferences prefs=app.getSharedPreferences(PREF,Context.MODE_PRIVATE);
         assertTrue("Stage A fixture absent (package data may have been cleared)",
@@ -63,6 +66,9 @@ public final class Gx03ProcessDeathInstrumentedTest {
         assertTrue("Persisted command invalid",pending.valid);
         assertTrue("Owned command unexpectedly lost",pending.owned);
         assertFalse(pending.tasker);
+        // The same real process kill also interrupted a durably journaled Tasker send.
+        try{R11eHistoryInstrumentedTest.verifyInterruptedDispatch(app);}
+        finally{AppSettings.setTaskerEventsEnabled(app,prefs.getBoolean("tasker_before",true));R11eHistoryInstrumentedTest.reset(app);}
         // No privileged command is executed; this only inspects the persisted state.
         assertFalse(RootCommandService.isDuplicateRunForTest(RUN_ID));
         try {
@@ -87,9 +93,22 @@ public final class Gx03ProcessDeathInstrumentedTest {
             java.util.List<String> empty=java.util.Collections.emptyList();
             XbsStateStore.save(app,new XbsSnapshot(true,false,true,"paused",empty,empty,null,"{}","",observedAt),(XbsEvent)null);
             assertEquals(XbsTileDecision.Phase.UNAVAILABLE,XbsTileController.observe(app,XbsTileDecision.Kind.PAUSE).phase);
-            EventBridgeStore.save(app,EventBridgeReport.authenticated(observedAt,"fixture","0123456789abcdef",1,observedAt,"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",false,false));
+            EventBridgeReport verified=EventBridgeReport.authenticated(observedAt,"fixture","0123456789abcdef",1,observedAt,"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",false,false);
+            EventBridgeStore.save(app,verified);
+            // A separate verified report must not authenticate an unrelated cached state.
+            assertEquals(XbsTileDecision.Phase.UNAVAILABLE,XbsTileController.observe(app,XbsTileDecision.Kind.PAUSE).phase);
+            XbsStateStore.save(app,new XbsSnapshot(true,false,true,"paused",empty,empty,null,"{\"status\":{\"daemon_running\":true}}","",observedAt).withObservation(verified),(XbsEvent)null);
             assertEquals(XbsTileDecision.Phase.ACTIVE,XbsTileController.observe(app,XbsTileDecision.Kind.PAUSE).phase);
-            XbsStateStore.save(app,new XbsSnapshot(true,false,false,"normal",empty,empty,null,"{}","",observedAt),(XbsEvent)null);
+            android.os.Bundle pass=TaskerConditionProtocol.passThrough(XbsEvent.profile("manual",true),XbsStateStore.current(app));
+            assertNotNull(pass);
+            assertEquals("profile_active",pass.getString("%xbs_event"));
+            assertTrue(pass.getInt(TaskerConditionProtocol.MESSAGE_ID)>0);
+            pass.putString("unexpected", "rejected");
+            assertNull(TaskerConditionProtocol.sanitizePassThrough(pass));
+            EventBridgeReport newer=EventBridgeReport.authenticated(observedAt,"fixture","0123456789abcdef",2,observedAt,"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",false,false);
+            EventBridgeStore.save(app,newer);
+            assertEquals(XbsTileDecision.Phase.UNAVAILABLE,XbsTileController.observe(app,XbsTileDecision.Kind.PAUSE).phase);
+            XbsStateStore.save(app,new XbsSnapshot(true,false,false,"normal",empty,empty,null,"{\"status\":{\"daemon_running\":true}}","",observedAt).withObservation(newer),(XbsEvent)null);
             assertEquals(XbsTileDecision.Phase.INACTIVE,XbsTileController.observe(app,XbsTileDecision.Kind.PAUSE).phase);
             EventBridgeStore.save(app,EventBridgeReport.unavailable());
             assertEquals(XbsTileDecision.Phase.UNAVAILABLE,XbsTileController.observe(app,XbsTileDecision.Kind.PAUSE).phase);

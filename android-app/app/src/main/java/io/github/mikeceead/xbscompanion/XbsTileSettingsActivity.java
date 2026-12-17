@@ -120,8 +120,9 @@ public final class XbsTileSettingsActivity extends XbsActivity {
                 // Confirmation is collected on the main thread; the actual allowlisted
                 // root command is dispatched asynchronously with state revalidation.
                 dispatchCommand(()->{
+                    XbsStateProcessor.refresh(getApplicationContext(),true);
                     boolean same=event.equals(XbsTileConfiguration.selected(getApplicationContext(),kind));
-                    boolean accepted=same && XbsTileController.requestToggle(getApplicationContext(),kind,true);
+                    boolean accepted=same && XbsTileController.requestToggle(getApplicationContext(),kind,true,"event_stop");
                     runOnUiThread(()->{
                         if(isFinishing() || isDestroyed())return;
                         message(accepted?"Stop requested":"Stop rejected",accepted?

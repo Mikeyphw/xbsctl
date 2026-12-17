@@ -41,6 +41,10 @@ final class TaskerConditionProtocol {
     static Bundle passThrough(XbsEvent event, XbsSnapshot snapshot) {
         Bundle data = event.variables(snapshot);
         data.putInt(MESSAGE_ID, positiveId());
+        // The event itself remains deliverable even when detailed effects exceed
+        // the bounded Tasker payload. Never return a truncated, invalid JSON string.
+        String payload=data.getString("%xbs_payload_json", "{}");
+        if(payload.length()>4096) data.putString("%xbs_payload_json", "{\"truncated\":true}");
         Bundle safe = sanitizePassThrough(data);
         return safe;
     }
@@ -49,13 +53,17 @@ final class TaskerConditionProtocol {
         if (input == null || input.size() > 32) return null;
         java.util.Set<String> allowed = new java.util.LinkedHashSet<>(java.util.Arrays.asList(
             MESSAGE_ID, "%xbs_event", "%xbs_event_id", "%xbs_event_name", "%xbs_event_action",
+            "%xbs_timestamp", "%xbs_severity", "%xbs_message", "%xbs_event_active", "%xbs_replayed",
             "%xbs_runtime_state", "%xbs_safe_mode", "%xbs_active_profiles", "%xbs_payload_json",
             "%xbs_running", "%xbs_paused", "%xbs_active_count", "%xbs_inactive_profiles", "%xbs_available"));
         Bundle out = new Bundle(); int total = 0;
         for (String key : input.keySet()) {
             if (!allowed.contains(key)) return null;
             Object value = input.get(key);
-            if (MESSAGE_ID.equals(key) && value instanceof Integer) { out.putInt(key, (Integer)value); continue; }
+            if (MESSAGE_ID.equals(key)) {
+                if (!(value instanceof Integer) || (Integer)value<=0) return null;
+                out.putInt(key, (Integer)value); continue;
+            }
             if (!(value instanceof String)) return null;
             String text = (String)value; if (text.length() > 4096) return null; total += key.length() + text.length();
             if (total > 8192) return null; out.putString(key, text);

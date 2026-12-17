@@ -1,10 +1,13 @@
 package tuning
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -50,6 +53,9 @@ func (e *Engine) readProcessIdentity(pid string) (procIdentity, error) {
 	if err != nil {
 		return procIdentity{}, err
 	}
+	if !strings.HasPrefix(raw, pid+" (") {
+		return procIdentity{}, errors.New("proc PID identity mismatch")
+	}
 	return parseProcIdentity(raw)
 }
 
@@ -75,6 +81,10 @@ func (e *Engine) renice(pid string, value int) error {
 	if err != nil {
 		return fmt.Errorf("probe niceness of PID %s: %w", pid, err)
 	}
+	boot, err := e.processBoot()
+	if err != nil {
+		return err
+	}
 	key := processNiceKey(pid, identity.startTicks)
 	// If the PID was replaced while this engine held a snapshot, stop before
 	// any new privileged mutation. The stale snapshot needs reconciliation.
@@ -84,16 +94,38 @@ func (e *Engine) renice(pid string, value int) error {
 			return fmt.Errorf("PID %s was reused while a niceness recovery record was pending", pid)
 		}
 	}
-	if err := e.remember(key, identity.nice); err != nil {
+	want := strconv.Itoa(value)
+	if value < -20 || value > 19 {
+		return errors.New("invalid requested nice value")
+	}
+	if record, owned := e.original[key]; owned {
+		old, target, recordedBoot, err := niceRecord(record)
+		if err != nil {
+			return err
+		}
+		if recordedBoot != boot || target != want || (identity.nice != old && identity.nice != target) {
+			return errors.New("owned process priority changed or new target conflicts")
+		}
+	} else if identity.nice == want {
+		return nil
+	} else if err := e.remember(key, identity.nice+":"+want+":"+boot); err != nil {
 		return err
 	}
-	// Recheck immediately before mutation to narrow the reuse window.
 	check, err := e.readProcessIdentity(pid)
-	if err != nil || check.startTicks != identity.startTicks {
+	if err != nil || check != identity {
 		return fmt.Errorf("PID %s changed after its journal was written; refusing renice: %v", pid, err)
 	}
-	_, err = e.R.Run("renice", strconv.Itoa(value), "-p", pid)
-	return err
+	if check.nice == want {
+		return nil
+	}
+	if _, err = e.R.Run("renice", want, "-p", pid); err != nil {
+		return err
+	}
+	check, err = e.readProcessIdentity(pid)
+	if err != nil || check.startTicks != identity.startTicks || check.nice != want {
+		return errors.New("renice readback identity or value mismatch")
+	}
+	return nil
 }
 
 // restoreNiceJournal never applies an old priority to a new process that
@@ -120,14 +152,78 @@ func (e *Engine) restoreNiceJournal(key, old string) (string, error) {
 		}
 		return "pid_reused", nil
 	}
-	if _, err := strconv.Atoi(old); err != nil {
-		return "", fmt.Errorf("invalid original nice value for %s: %w", key, err)
-	}
-	if _, err := e.R.Run("renice", old, "-p", pid); err != nil {
+	original, target, recordedBoot, err := niceRecord(old)
+	if err != nil {
 		return "", err
+	}
+	boot, err := e.processBoot()
+	if err != nil {
+		return "", err
+	}
+	if recordedBoot != "" && recordedBoot != boot {
+		if err = e.release(key); err != nil {
+			return "", err
+		}
+		return "prior_boot", nil
+	}
+	if identity.nice != original {
+		if recordedBoot == "" || target == "" || identity.nice != target {
+			return "", errors.New("unproven or externally changed priority; retaining recovery record")
+		}
+		check, err := e.readProcessIdentity(pid)
+		if err != nil || check != identity {
+			return "", errors.New("process changed before restoration")
+		}
+		if _, err = e.R.Run("renice", original, "-p", pid); err != nil {
+			return "", err
+		}
+		check, err = e.readProcessIdentity(pid)
+		if err != nil || check.startTicks != ticks || check.nice != original {
+			return "", errors.New("priority restoration readback mismatch")
+		}
 	}
 	if err := e.release(key); err != nil {
 		return "", err
 	}
 	return "restored", nil
+}
+
+// Legacy preimages cannot authorize overwriting a different live priority.
+var processBootPattern = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
+var processBootDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+func (e *Engine) processBoot() (string, error) {
+	raw, err := e.R.Read("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return "", err
+	}
+	raw = strings.TrimSpace(raw)
+	if !processBootPattern.MatchString(raw) {
+		return "", errors.New("invalid process boot identity")
+	}
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:]), nil
+}
+func niceRecord(record string) (string, string, string, error) {
+	parts := strings.Split(record, ":")
+	if len(parts) != 1 && len(parts) != 3 {
+		return "", "", "", errors.New("invalid nice record")
+	}
+	nfields := 1
+	if len(parts) == 3 {
+		nfields = 2
+		if !processBootDigest.MatchString(parts[2]) {
+			return "", "", "", errors.New("invalid nice boot identity")
+		}
+	}
+	for _, p := range parts[:nfields] {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < -20 || n > 19 || strconv.Itoa(n) != p {
+			return "", "", "", errors.New("invalid nice record")
+		}
+	}
+	if len(parts) == 1 {
+		return parts[0], "", "", nil
+	}
+	return parts[0], parts[1], parts[2], nil
 }

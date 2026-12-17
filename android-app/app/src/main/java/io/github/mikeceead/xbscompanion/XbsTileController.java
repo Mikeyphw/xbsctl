@@ -8,8 +8,6 @@ import java.util.List;
 final class XbsTileController {
     private static final Object LOCK=new Object();
     private static final String PREFS="gx04_tile_pending_v1";
-    private static final long MAX_SNAPSHOT_AGE_MS=120_000L;
-    private static final long MAX_BRIDGE_AGE_MS=120_000L;
     private static final long PENDING_TIMEOUT_MS=120_000L;
     private static final long FAILURE_VISIBLE_MS=60_000L;
     private XbsTileController(){}
@@ -20,9 +18,7 @@ final class XbsTileController {
         return then>0L && now>=then && now-then<=limit;
     }
     static boolean trusted(XbsSnapshot snap,EventBridgeReport bridge,long now){
-        return snap!=null && snap.available && fresh(now,snap.capturedAt,MAX_SNAPSHOT_AGE_MS)
-            && bridge!=null && bridge.authenticated() && !bridge.securityFailure
-            && bridge.sequence>0L && fresh(now,bridge.capturedAt,MAX_BRIDGE_AGE_MS);
+        return R11eStateTrust.trusted(snap,bridge,now);
     }
     private static boolean activePending(Context c){
         long now=System.currentTimeMillis();
@@ -65,7 +61,8 @@ final class XbsTileController {
                 boolean target=p.getBoolean("target",false);
                 String event=p.getString("event","");
                 boolean advanced=snap.capturedAt>started && bridge.capturedAt>started
-                    && bridge.sequence>p.getLong("bridge_sequence",0L);
+                    && R11eObservationPolicy.advanced(bridge.keyId,bridge.sequence,bridge.issuedAt,
+                        p.getString("bridge_key",""),p.getLong("bridge_sequence",0L),started);
                 XbsTileCompletionPolicy.Outcome outcome=XbsTileCompletionPolicy.evaluate(
                     record==null?null:record.status,attested,advanced,
                     confirmedTarget(snap,kind,event,target));
@@ -73,16 +70,16 @@ final class XbsTileController {
                    outcome==XbsTileCompletionPolicy.Outcome.RECOVERY_REQUIRED){
                     boolean needsReview=outcome==XbsTileCompletionPolicy.Outcome.RECOVERY_REQUIRED;
                     if(!p.edit().remove("action").remove("started").remove("run_id")
-                        .remove("bridge_sequence").remove("event")
+                        .remove("bridge_sequence").remove("bridge_key").remove("event")
                         .putLong("failed_at",now).putBoolean("recovery",needsReview).commit())recovery=true;
                     pending=false;failed=true;recovery|=needsReview;
                 } else if(outcome==XbsTileCompletionPolicy.Outcome.CONFIRMED){
                     if(!p.edit().remove("action").remove("started").remove("run_id")
-                       .remove("bridge_sequence").remove("event").remove("recovery").commit())recovery=true;
+                       .remove("bridge_sequence").remove("bridge_key").remove("event").remove("recovery").commit())recovery=true;
                     else pending=false;
                 }else if(now<started || now-started>PENDING_TIMEOUT_MS){
                     if(!p.edit().remove("action").remove("started").remove("run_id")
-                        .remove("bridge_sequence").remove("event")
+                        .remove("bridge_sequence").remove("bridge_key").remove("event")
                         .putLong("failed_at",now).putBoolean("recovery",true).commit())recovery=true;
                     pending=false;recovery=true;
                 }
@@ -90,10 +87,11 @@ final class XbsTileController {
             if(kind==XbsTileDecision.Kind.SAVER||kind==XbsTileDecision.Kind.PROFILES){
                 String selected=XbsTileConfiguration.selected(c,kind);
                 boolean configured=!selected.isEmpty() && XbsTileConfiguration.candidates(snap).contains(selected);
-                return XbsTileDecision.event(kind,attested,configured,snap.active.contains(selected),
+                return XbsTileDecision.event(kind,attested && (!snap.configConflict() || snap.active.contains(selected)),configured,snap.active.contains(selected),
                     snap.safeMode || snap.paused,pending,failed,recovery);
             }
-            return XbsTileDecision.evaluate(kind,attested,snap.paused,snap.safeMode,pending,failed,recovery);
+            boolean wouldResume=(kind==XbsTileDecision.Kind.PAUSE&&snap.paused)||(kind==XbsTileDecision.Kind.SAFE&&snap.safeMode);
+            return XbsTileDecision.evaluate(kind,attested && !(wouldResume&&snap.configConflict()),snap.paused,snap.safeMode,pending,failed,recovery);
         }
     }
     static boolean configured(Context c,XbsTileDecision.Kind kind){
@@ -105,11 +103,14 @@ final class XbsTileController {
     }
     /** Destructive event_stop requires a separate, explicit in-app confirmation. */
     static boolean requestToggle(Context context,XbsTileDecision.Kind kind,boolean confirmedStop){
+        return requestToggle(context,kind,confirmedStop,null);
+    }
+    static boolean requestToggle(Context context,XbsTileDecision.Kind kind,boolean confirmedStop,String expectedAction){
         if(kind==XbsTileDecision.Kind.RESTORE)return false;
         synchronized(LOCK){
             XbsTileDecision decision=observe(context,kind);
             if(decision.phase!=XbsTileDecision.Phase.ACTIVE && decision.phase!=XbsTileDecision.Phase.INACTIVE
-                || decision.action==null || activePending(context))return false;
+                || decision.action==null || (expectedAction!=null && !expectedAction.equals(decision.action)) || activePending(context))return false;
             String event="";
             if(kind==XbsTileDecision.Kind.SAVER || kind==XbsTileDecision.Kind.PROFILES){
                 event=XbsTileConfiguration.selected(context,kind);
@@ -130,13 +131,22 @@ final class XbsTileController {
             boolean target=kind==XbsTileDecision.Kind.PAUSE?"pause".equals(decision.action)
                 :kind==XbsTileDecision.Kind.SAFE?"safe_on".equals(decision.action)
                 :"event_run".equals(decision.action);
+            // Reject an already changed target rather than act on a stale toggle.
+            if(confirmedTarget(observed,kind,event,target))return false;
+            if((kind==XbsTileDecision.Kind.SAVER||kind==XbsTileDecision.Kind.PROFILES)
+                && (observed.paused || observed.safeMode || !XbsTileConfiguration.candidates(observed).contains(event)
+                    || !event.equals(XbsTileConfiguration.selected(context,kind))))return false;
             SharedPreferences p=prefs(context,kind);
             if(!p.edit().putString("action",decision.action).putString("event",event)
                 .putLong("started",now).putBoolean("target",target)
-                .putLong("bridge_sequence",bridge.sequence).remove("failed_at").commit())return false;
+                .putLong("bridge_sequence",bridge.sequence).putString("bridge_key",bridge.keyId).remove("failed_at").commit())return false;
             final CommandLaunchResult result;
             try{result=RootCommandRunner.run(context,allowlisted,event,null,ExecutionSource.TILE);}
-            catch(RuntimeException error){markFailure(context,kind);return false;}
+            catch(RuntimeException error){
+                // The launch might have crossed the process boundary. Keep the
+                // durable pending record for review instead of allowing a retry.
+                p.edit().putBoolean("recovery",true).commit();return false;
+            }
             if(result==null || !result.started || result.runId.isEmpty()){
                 markFailure(context,kind);return false;
             }

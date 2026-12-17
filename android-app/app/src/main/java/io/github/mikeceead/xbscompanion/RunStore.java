@@ -97,7 +97,7 @@ final class RunStore {
         if (!isStaleActive(context, record)) return false;
         String detail = reason == null || reason.trim().isEmpty()
             ? "Recovered stale active run after app process death" : reason.trim();
-        finish(context, runId, -1, record == null ? "" : record.stdout, record == null ? "" : record.stderr, detail);
+        finish(context, runId, staleExit(record), record == null ? "" : record.stdout, record == null ? "" : record.stderr, detail);
         return true;
     }
 
@@ -174,11 +174,15 @@ final class RunStore {
         return null;
     }
 
+    private static int staleExit(RunRecord record) {
+        return record != null && "read_only".equals(record.mutationClass) ? -1 : 125;
+    }
+
     private static void reconcileStaleActive(Context context) {
         if (context == null || RunLivenessMonitor.anyServiceOwnerActive()) return;
         for (RunRecord record : RunRetentionPolicy.sorted(XbsHistoryStore.allRuns(context))) {
             if (isStaleActive(context, record)) {
-                finish(context, record.runId, -1, record.stdout, record.stderr,
+                finish(context, record.runId, staleExit(record), record.stdout, record.stderr,
                     "Recovered stale active run after app process death; no live root process handle remains");
             }
         }

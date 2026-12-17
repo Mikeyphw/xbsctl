@@ -62,17 +62,10 @@ func currentBootID(engine *tuning.Engine) (string, error) {
 
 func readBootReceipt() (bootReceipt, bool, error) {
 	path := bootReceiptPath()
-	info, err := os.Lstat(path)
+	data, err := readPrivateJournal(path, 1024)
 	if errors.Is(err, os.ErrNotExist) {
 		return bootReceipt{}, false, nil
 	}
-	if err != nil {
-		return bootReceipt{}, false, err
-	}
-	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() > 1024 || info.Size() == 0 {
-		return bootReceipt{}, false, fmt.Errorf("unsafe boot receipt type, size or permissions")
-	}
-	data, err := os.ReadFile(path)
 	if err != nil {
 		return bootReceipt{}, false, err
 	}
@@ -122,6 +115,9 @@ func startBootOnce(engine *tuning.Engine, cfg map[string]any, s *state, dry bool
 		return false, nil
 	}
 	if s.Active["boot"] {
+		if s.BootOnceOwned != nil && !*s.BootOnceOwned {
+			return false, nil
+		} // explicit manual owner
 		return false, errors.New("unowned or ambiguous boot profile in runtime state")
 	}
 	if err := checkStartOwnership(cfg, s.Active, "boot"); err != nil {
@@ -146,6 +142,8 @@ func startBootOnce(engine *tuning.Engine, cfg map[string]any, s *state, dry bool
 		return false, fmt.Errorf("boot execution outcome requires reconciliation: %w", err)
 	}
 	s.Active["boot"] = true
+	owned := true
+	s.BootOnceOwned = &owned
 	s.EffectResults["boot"] = tuning.MarshalResult(result)
 	s.LastAppliedEvent = "boot"
 	s.LastAppliedTime = now()
@@ -165,28 +163,26 @@ func startBootOnce(engine *tuning.Engine, cfg map[string]any, s *state, dry bool
 // existing WAL recovery. Do not reapply a boot-once profile afterwards.
 // Never dismiss a committed-but-incomplete boot intent as successful.
 func guardBootReplay(engine *tuning.Engine, cfg map[string]any, s *state) error {
-	if !configuredBoot(cfg) {
+	last, exists, err := readBootReceipt()
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if s.Active["boot"] && (s.BootOnceOwned != nil && *s.BootOnceOwned || s.BootOnceOwned == nil && configuredBoot(cfg)) {
+			return errors.New("boot active without durable boot receipt")
+		}
 		return nil
 	}
 	id, err := currentBootID(engine)
 	if err != nil {
 		return err
 	}
-	last, exists, err := readBootReceipt()
-	if err != nil {
-		return err
-	}
-	if !exists {
-		if s.Active["boot"] {
-			return errors.New("boot active without durable boot receipt")
-		}
-		return nil
-	}
 	if last.BootID == id && last.State == "intended" {
 		return errors.New("unresolved boot intent forbids automatic reactivation")
 	}
-	if s.Active["boot"] {
+	if s.Active["boot"] && (s.BootOnceOwned == nil || *s.BootOnceOwned) {
 		delete(s.Active, "boot")
+		s.BootOnceOwned = nil
 	}
 	return nil
 }
@@ -194,15 +190,16 @@ func guardBootReplay(engine *tuning.Engine, cfg map[string]any, s *state) error 
 // quit-on-boot must NOT abandon privileged effects. Restore all owned effects,
 // journal the empty active set, and publish final status before exiting.
 func finishBootQuit(engine *tuning.Engine, cfg map[string]any, s *state) error {
+	s.BridgeLive = false
 	if !s.QuitRequested {
 		return nil
 	}
 	if err := restoreActive(engine, cfg, s); err != nil {
 		return fmt.Errorf("quit-on-boot restore: %w", err)
 	}
+	forgetAutomaticOwnership(s)
 	s.Active = map[string]bool{}
-	s.AutoOwned = map[string]bool{}
-	s.AutoDesired = nil
+	s.BootOnceOwned = nil
 	s.QuitRequested = false
 	if err := persistRuntimeState(engine, cfg, s); err != nil {
 		return fmt.Errorf("quit-on-boot WAL: %w", err)

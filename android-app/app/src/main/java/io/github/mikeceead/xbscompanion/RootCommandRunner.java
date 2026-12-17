@@ -133,13 +133,14 @@ final class RootCommandRunner {
                 stderrThread.join(1500L);
                 String cancellation = CANCELLATIONS.remove(runId);
                 if (cancellation != null && !timedOut) {
-                    exitCode = 130;
-                    error = "Root command cancelled: " + cancellation;
+                    exitCode = spec.mutationClass==MutationClass.READ_ONLY ? 130 : 125;
+                    error = "Root command cancellation requested; " + (exitCode==125 ? "mutation outcome requires reconciliation" : cancellation);
                 }
             }
         } catch (Exception exception) {
             error = exception.getMessage() == null ? exception.getClass().getSimpleName() : exception.getMessage();
             if (process != null) {
+                if (spec.mutationClass!=MutationClass.READ_ONLY) exitCode=125;
                 RootProcessTree.terminate(pidFile);
                 process.destroyForcibly();
             }
@@ -153,7 +154,7 @@ final class RootCommandRunner {
         RunStore.finish(context, runId, exitCode, stdout, stderr, error);
         RunRecord record = RunStore.find(context, runId);
         if (record != null) new NotificationController(context).post(record);
-        XbsStateProcessor.process(context, XbsRootApi.readSnapshot(context), true);
+        XbsStateProcessor.refresh(context, true);
         EventMonitorService.refresh(context);
         if (taskerIntent != null) {
             Bundle variables = TaskerProtocol.variables(executionId, exitCode, stdout, stderr, error,

@@ -641,7 +641,19 @@ public final class XbsEventEditorActivity extends XbsActivity {
             if(session.start(draftSnapshot(),()->{
                 XbsConfigApi.Result fresh=targetBackend.load(app,true);
                 if(!fresh.ok)return fresh;
-                if(!base.equals(fresh.config.toString()))return XbsConfigApi.Result.error("Configuration changed since this draft opened. Keep the draft and review the current configuration before saving.");
+                JSONObject merged;
+                try { merged=R11eConfigMerge.merge(new JSONObject(base),workingConfig,fresh.config); }
+                catch(Exception conflict){return XbsConfigApi.Result.error(conflict.getMessage());}
+                // Recheck cross-profile list ownership after merging a concurrent edit.
+                JSONObject mergedEvents=merged.getJSONObject("events");
+                for(String path:files.keySet()){
+                    if(path.equals(merged.getJSONObject("header").optString("essentials_allowlist",XbsConfigApi.LIST_DIR+"/essentials.allowlist")))return XbsConfigApi.Result.error("Managed list now belongs to protected essentials: "+path);
+                    java.util.Iterator<String> owners=mergedEvents.keys();while(owners.hasNext()){
+                        String owner=owners.next();if(owner.equals(state.target))continue;
+                        JSONObject other=mergedEvents.optJSONObject(owner);if(other==null)continue;
+                        for(String key:new String[]{"allowlist","denylist","proc_file"})if(path.equals(other.optString(key,"")))return XbsConfigApi.Result.error("Managed list now belongs to another event: "+owner);
+                    }
+                }
                 Map<String,String> writePreimages=new LinkedHashMap<>();
                 for(String path:files.keySet()){
                     RootFileSnapshot current=targetBackend.readList(app,path);if(!current.ok)return XbsConfigApi.Result.error(current.message);
@@ -650,7 +662,7 @@ public final class XbsEventEditorActivity extends XbsActivity {
                     if(!before.equals(current.generation))return XbsConfigApi.Result.error("Managed list changed or already exists: "+path+". Keep the draft and review the list before saving.");
                     writePreimages.put(path,before);
                 }
-                return targetBackend.save(app,workingConfig,files,fresh.generation,writePreimages);
+                return targetBackend.save(app,merged,files,fresh.generation,writePreimages);
             }))setBusy(true);else toast(session.problem().isEmpty()?"Another editor transaction is active":session.problem());
         }catch(Exception exception){toast(exception.getMessage());}
     }

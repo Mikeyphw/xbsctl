@@ -13,14 +13,15 @@ import (
 // RecoveryInspection is read-only evidence: inspecting never acknowledges,
 // clears, or replays an uncertain privileged operation.
 type RecoveryInspection struct {
-	Version          int      `json:"version"`
-	Unknown          []string `json:"unknown"`
-	PendingClaims    []string `json:"pending_claims"`
-	JournalEntries   int      `json:"journal_entries"`
-	ActiveProfiles   int      `json:"active_profiles"`
-	RuntimeMode      string   `json:"runtime_mode"`
-	RequiresOperator bool     `json:"requires_operator"`
-	CanAutoClear     bool     `json:"can_auto_clear"`
+	Version             int      `json:"version"`
+	Unknown             []string `json:"unknown"`
+	PendingClaims       []string `json:"pending_claims"`
+	JournalEntries      int      `json:"journal_entries"`
+	ActiveProfiles      int      `json:"active_profiles"`
+	RuntimeMode         string   `json:"runtime_mode"`
+	RequiresOperator    bool     `json:"requires_operator"`
+	CanAutoClear        bool     `json:"can_auto_clear"`
+	RecoverableReceipts []string `json:"recoverable_receipts,omitempty"`
 }
 
 // InspectRecovery must not call PendingUnknown: that routine intentionally
@@ -76,7 +77,7 @@ func InspectRecovery(ctl, runtime string) (RecoveryInspection, error) {
 		return report, err
 	}
 	wal := filepath.Join(runtime, "daemon_state_v1.json")
-	b, err := readSpoolFile(wal, 1<<20)
+	b, err := readSpoolFile(wal, 8<<20)
 	if err == nil {
 		var v struct {
 			Version  int               `json:"version"`
@@ -108,8 +109,24 @@ func InspectRecovery(ctl, runtime string) (RecoveryInspection, error) {
 	}
 	report.Unknown = report.Unknown[:0]
 	for id := range seen {
+		_, witnessed, err := readCommitted(ctl, id)
+		if err != nil {
+			return report, err
+		}
+		a, present, err := strictAck(ctl, id)
+		if err != nil {
+			return report, err
+		}
+		if witnessed && !present {
+			report.RecoverableReceipts = append(report.RecoverableReceipts, id)
+			continue
+		}
+		if witnessed && present && a.State == "applied" {
+			continue
+		}
 		report.Unknown = append(report.Unknown, id)
 	}
+	sort.Strings(report.RecoverableReceipts)
 	sort.Strings(report.Unknown)
 	sort.Strings(report.PendingClaims)
 	report.RequiresOperator = len(report.Unknown) > 0 || report.JournalEntries > 0 || report.RuntimeMode == "recovery_required"

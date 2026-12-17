@@ -77,9 +77,16 @@ class Gx04TileContracts(unittest.TestCase):
         self.assertIn('ExecutionSource.TILE',self.ctrl)
 
     def test_08_no_optimistic_state_claim(self):
-        for evidence in ('bridge.authenticated()','bridge.sequence>0L','snap.available',
-                         'bridge.capturedAt>started','snap.capturedAt>started',
-                         'bridge.sequence>p.getLong("bridge_sequence",0L)'):
+        self.assertIn('R11eStateTrust.trusted(snap,bridge,now)',self.ctrl)
+        trust=(JAVA/'R11eStateTrust.java').read_text()
+        policy=(JAVA/'R11eObservationPolicy.java').read_text()
+        for evidence in ('own.authenticated()', 'report.authenticated()', 'snap.available',
+                         'snap.daemonLive()', 'R11eObservationPolicy.sameEnvelope(',
+                         'R11eObservationPolicy.fresh(now,own.issuedAt)'):
+            self.assertIn(evidence,trust)
+        for evidence in ('seq > 0','seq == otherSeq','key.equals(otherKey)','digest.equals(otherDigest)'):
+            self.assertIn(evidence,policy)
+        for evidence in ('bridge.capturedAt>started','snap.capturedAt>started','R11eObservationPolicy.advanced('):
             self.assertIn(evidence,self.ctrl)
         self.assertIn('Phase.PENDING',self.decision)
 
@@ -124,7 +131,7 @@ class Gx04TileContracts(unittest.TestCase):
             source=(JAVA/'XbsTileDecision.java')
             harness=ROOT/'scripts/ci/gx04_decision_harness.java.txt'
             result=subprocess.run([compiler,'-encoding','UTF-8','-d',temp,str(source),
-                str(JAVA/'XbsTileCompletionPolicy.java'),str(harness_copy(temp,harness))],
+                str(JAVA/'XbsTileCompletionPolicy.java'),str(JAVA/'R11eObservationPolicy.java'),str(harness_copy(temp,harness))],
                 capture_output=True,text=True,timeout=40)
             self.assertEqual(result.returncode,0,result.stderr[-4000:])
             run=subprocess.run([runtime,'-cp',temp,'io.github.mikeceead.xbscompanion.Gx04DecisionHarness'],
@@ -187,7 +194,11 @@ class Gx04TileContracts(unittest.TestCase):
         self.assertIn('record==null?null:record.status',self.ctrl)
         self.assertIn('Outcome.CONFIRMED',self.ctrl)
         self.assertIn('Outcome.RECOVERY_REQUIRED',self.ctrl)
-        self.assertIn('bridge.sequence>p.getLong("bridge_sequence",0L)',self.ctrl)
+        self.assertIn('R11eObservationPolicy.advanced(bridge.keyId,bridge.sequence,bridge.issuedAt,',self.ctrl)
+        self.assertIn('p.getString("bridge_key",""),p.getLong("bridge_sequence",0L),started)',self.ctrl)
+        policy=(JAVA/'R11eObservationPolicy.java').read_text()
+        for evidence in ('key.equals(priorKey)','seq > priorSeq','issued >= started'):
+            self.assertIn(evidence,policy)
 
     def test_23_failure_and_timeout_do_not_replay_command(self):
         self.assertIn('putBoolean("recovery",true)',self.ctrl)
@@ -232,7 +243,10 @@ class Gx04TileContracts(unittest.TestCase):
         self.assertIn('isLocked() || destroyed',self.java)
         self.assertIn('Executors.newSingleThreadExecutor()',self.java)
         self.assertIn('dispatchCommand(()->',activity)
-        self.assertIn('XbsTileController.requestToggle(getApplicationContext(),kind,true)',activity)
+        self.assertIn('XbsStateProcessor.refresh(getApplicationContext(),true)',activity)
+        self.assertIn('same && XbsTileController.requestToggle(getApplicationContext(),kind,true,"event_stop")',activity)
+        self.assertIn('event.equals(XbsTileConfiguration.selected(getApplicationContext(),kind))',activity)
+        self.assertIn('!expectedAction.equals(decision.action)',self.ctrl)
         self.assertIn('XbsTileController.acknowledgeRecovery(getApplicationContext(),kind)',activity)
 
     def test_27_unverified_tile_remains_clickable_but_never_active(self):
